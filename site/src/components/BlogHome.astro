@@ -1,0 +1,30 @@
+---
+// Adapted from withastro/astro/examples/blog/src/pages/blog/index.astro.
+// Copyright (c) 2021 Fred K. Schott, MIT. See public/licenses/astro-MIT.txt.
+import { dateLabel, href, posts, site } from '../lib.js';
+import Arrow from './Arrow.astro';
+import Print from './Print.astro';
+const latest = posts.slice(0,9);
+---
+<section class="blog-home">
+  <h1 class="visually-hidden">{site.title}</h1>
+  {latest.length>0 ?
+  <ul>{latest.map((post,i)=>
+    <li>
+      <a href={href(post)}>
+        <div class="media">
+          {post.cover ? <img alt={post.coverAlt} src={post.cover} loading={i===0?'eager':'lazy'} /> : <Print number={i}/>}
+        </div>
+        <h2 class="title">{post.title}</h2>
+        <p class="date">
+          {site.showDate && post.date && <time datetime={post.date}>{dateLabel(post.date)}</time>}
+          {post.category && <span>{post.category}</span>}
+        </p>
+        {!post.cover && post.summary && <p class="excerpt">{post.summary}</p>}
+      </a>
+    </li>)}</ul> : <div class="empty">
+      <h2>第一篇文章正在酝酿中</h2>
+      <a href="/about/" class="more">关于我 <Arrow /></a>
+    </div>}
+  {latest.length>0 && <a href="/archive/" class="more blog-all">全部 {posts.length} 篇 <Arrow /></a>}
+</section>

@@ -1,0 +1,46 @@
+# 星笺开发指南
+
+构建步骤和依赖版本见 [README](../README.md)。下面的路径从仓库根目录计算。
+
+## 文件布局
+
+- mac/Main.swift 处理 AppKit 菜单、窗口、WKWebView、文件选择、钥匙串和本机进程。编辑界面与预览分开，预览页没有调用原生操作的权限。
+- picker.js 负责选择菜单和键盘导航。应用外观可按站点保存，与博客主题分别设置。米黄「麦穗」和浅绿「青竹」的横幅为离线插画。
+- app-src.js 与 ui/ 是管理界面，使用 Tiptap 编辑器和 Lucide 图标。打包时才生成 app.js。
+- engine/run.mjs 与 engine/data.mjs 读写本机资料库，处理图片、整站备份和导出，在临时目录中离线调用 Astro。
+- engine/remote.mjs 包含 GitHub、Cloudflare Pages、DNS 和 SFTP 适配。外部写入由前端二次确认，访问令牌由原生进程临时传入。
+- site/ 是输出给用户的 Astro 项目模板。模板中的 src/data.json 仅供演示，构建时会整体替换。公开站点数据包括经过清理的富文本 HTML，独立 Markdown 可在文章菜单导出。
+- engine/studio.mjs 管理站点隔离、旧版迁移、主题配色和发布检查。恢复整站会清空连接设置并停用 AI，保留钥匙串中的凭据。备份 JSON 含草稿和图片，未加密。
+- engine/catalog.mjs 与 catalog/ 负责 Astro 在线主题目录、详情、筛选和本机缓存。安装包仅含 18 项精选索引。四款适配版保留对应 MIT 许可，原始项目与差异见 site/README.md。公开发行前应核实目录和缩略图使用范围，详见 catalog/SOURCES.md。
+- engine/provider.mjs 提供可选的 Chat Completions 接口。默认关闭，无模型权重。密钥按站点和规范化 API 地址隔离，保存到钥匙串需用户选择。服务商密钥经进程标准输入临时传递。服务配置仅保存地址、模型 ID 和开关。查询模型使用 GET /models，生成使用 POST /chat/completions。发送前确认正文节选、是否附带标题和分类，最多 6,000 字符。服务商可能保留请求并按量计费。错误不触发自动重试。
+- tests/ 包含本机回归与服务商接口模拟测试。art/ 为原创图标和插画生成程序。现成素材已随源码提供。
+- bin/LICENSE 是配套运行时的许可文件。源代码包不含 Node 可执行文件和 node_modules。安装包已经包含二者。
+
+## 调试
+
+本地测试运行真实 Astro 静态构建。远端测试使用合成响应和本机隔离 SFTP，无需令牌。loopback.test.mjs 仅在 127.0.0.1 使用临时端口和虚构数据，需允许本机回环连接。测试版窗口可以通过下列方式运行，使用独立临时目录。请勿将已有资料库作为自测目录。
+
+```sh
+ASTRODESK_QA=true bash package.sh "../build/WindowTest.app"
+TEST_ROOT="$(mktemp -d)"
+ASTRODESK_ROOT="$TEST_ROOT" ../build/WindowTest.app/Contents/MacOS/AstroDesk --selftest
+cat "$TEST_ROOT/test-result.json"
+```
+
+正式构建不包含可运行的界面测试脚本。默认资料库位于 `~/Library/Application Support/AstroDesk2/main/`，每个新站点在同级目录独立保存。老版通过站点列表复制导入，不迁移历史版本、凭据和发布记录。连接设置保存在本机，令牌可选存入 macOS 钥匙串。请勿将真实资料库、SSH 密钥或测试令牌放入源码仓库。
+
+## 分发应用安装包前
+
+当前版本面向本机试用。发布构建请勿设置 ASTRODESK_QA。需要确认第三方内容展示授权与隐私说明，复核各服务的接口规则，使用独立账户测试计费、凭据变更和部署回滚，再用 Developer ID 签名，进行 Apple 公证与干净环境安装验证。请勿把本地临时签名包作为公证后的公开发行版。
+
+## 资料和设计参考
+
+- [Astro 主题目录](https://astro.build/themes/)、[Apple 生成式 AI 设计指导](https://developer.apple.com/design/human-interface-guidelines/generative-ai)
+- [DeepSeek](https://api-docs.deepseek.com/)、[通义百炼](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)、[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+- [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos)、[材料](https://developer.apple.com/design/human-interface-guidelines/materials)、[侧边栏](https://developer.apple.com/design/human-interface-guidelines/sidebars)、[按钮](https://developer.apple.com/design/human-interface-guidelines/buttons)
+- [GitHub 上的 frontend-design 公开设计参考](https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md)
+- [Astro](https://docs.astro.build/zh-cn/getting-started/)、[Tiptap](https://tiptap.dev/docs/editor/getting-started/overview)、[Lucide](https://lucide.dev/)
+- [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)、[自定义域名](https://developers.cloudflare.com/pages/configuration/custom-domains/)、[GitHub Repositories REST API](https://docs.github.com/en/rest/repos/repos)
+
+支持内置主题与专用站点结构，暂不导入任意第三方 Astro 仓库或主题。Cloudflare 直接上传使用 Pages 资产接口，第三方接口与策略会变化，升级时应复核。首次真实发布前请在独立项目复验。

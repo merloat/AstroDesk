@@ -1,0 +1,33 @@
+---
+/* Adapted from saicaca/fuwari Profile and PostCard. See public/licenses/fuwari-MIT.txt. */
+import Meta from './Meta.astro';
+import Print from './Print.astro';
+import { href, posts, site } from '../lib.js';
+const tags=site.showTags ? [...new Set(posts.flatMap(p=>p.tags))].slice(0,18) : [];
+---
+<div class="fu-home">
+  <aside>
+    <a href="/about/" class="fu-profile">
+      {site.avatar ? <img src={site.avatar} alt="" /> : <Print number={3}/>}
+      <h1>{site.author}</h1>
+      <p>{site.subtitle}</p>
+    </a>
+    {tags.length>0 && <section class="fu-tags">
+      <h2>标签</h2>
+      {tags.map(tag=><a href={'/archive/?tag='+encodeURIComponent(tag)}>{tag}</a>)}
+    </section>}
+  </aside>
+  <section aria-label="最新文章">
+    {posts.slice(0,10).map((post,i)=>
+      <a class="fu-card" href={href(post)}>
+        <div>
+          <h2>{post.title}</h2>
+          <Meta post={post} />
+          <p>{post.summary}</p>
+        </div>
+        {post.cover ? <img loading={i>1?'lazy':'eager'} src={post.cover} alt={post.coverAlt} /> : <span aria-hidden="true">›</span>}
+      </a>
+    )}
+    {posts.length===0 ? <p class="fu-tags">暂时没有文章。</p> : <a href="/archive/" class="fu-more">全部文章 →</a>}
+  </section>
+</div>

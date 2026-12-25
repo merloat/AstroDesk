@@ -1,0 +1,23 @@
+{
+  "updated":"2026-12-25T08:19:00.000Z",
+  "items":[
+    {"id":"astropaper","name":"AstroPaper","author":"satnaing","free":true,"tags":["Blog","Minimal"],"preview":"https://astro-paper.pages.dev/","repo":"https://github.com/satnaing/astro-paper"},
+    {"id":"blog","name":"Blog","author":"Astro","free":true,"tags":["Blog","Official"],"preview":"https://preview.astro.new/blog/","repo":"https://github.com/withastro/astro/tree/main/examples/blog"},
+    {"id":"fuwari","name":"Fuwari","author":"saica","free":true,"tags":["Blog"]},
+    {"id":"astro-cactus","name":"Astro Cactus","author":"Chris Williams","free":true,"tags":["Blog"]},
+    {"id":"pure","name":"Pure","author":"CWorld","free":true,"tags":["Blog"]},
+    {"id":"astro-erudite","name":"astro-erudite","author":"enscribe","free":true,"tags":["Blog"]},
+    {"id":"astro-micro","name":"Astro Micro","author":"Trevor Lee","free":true,"tags":["Blog"]},
+    {"id":"astronano","name":"AstroNano","author":"Mark Horn","free":true,"tags":["Blog"]},
+    {"id":"openblog","name":"OpenBlog","author":"danielcgilibert","free":true,"tags":["Blog"]},
+    {"id":"cupertino","name":"Cupertino","author":"VacuolePao","free":true,"tags":["Blog"]},
+    {"id":"minimal-blog","name":"Minimal Blog","author":"Lennart","free":true,"tags":["Blog","Minimal"]},
+    {"id":"astro-kubrick","name":"Astro Kubrick","author":"Andrés Bedoya (SrHart)","free":true,"tags":["Blog"]},
+    {"id":"starlight","name":"Starlight","author":"Astro","free":true,"tags":["Docs","Official"]},
+    {"id":"portfolio","name":"Portfolio","author":"Astro","free":true,"tags":["Portfolio","Official"]},
+    {"id":"astroship","name":"Astroship","author":"Web3Templates","free":true,"tags":["Landing Page"]},
+    {"id":"radius-creative-portfolio-theme","name":"Radius: Creative Portfolio Theme","author":"Flowmance","free":false,"tags":["Portfolio"]},
+    {"id":"strockise-all-access-pass-34-premium-astro-themes","name":"Astro All-Access Pass – 34 Premium Astro Themes","author":"Strockise","free":false,"tags":["Blog"]},
+    {"id":"fertiva-womens-health-fertility-clinic-astro-theme","name":"Fertiva – Women's Health & Fertility Clinic Astro Theme","author":"Ink Studio","free":false,"tags":["Blog"]}
+  ]
+}

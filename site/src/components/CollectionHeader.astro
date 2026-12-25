@@ -1,0 +1,56 @@
+---
+// Adapted for AstroDesk from AstroPaper (Sat Naing) and Astro Blog (Fred K. Schott).
+// See public/licenses/{astropaper,astro}-MIT.txt.
+import { origin, site, theme } from '../lib.js';
+const { active, navigation } = Astro.props;
+const paper = theme === 'astropaper';
+---
+<header class={paper ? 'paper-head frame' : 'blog-head'}>
+  <nav aria-label="主要导航">
+    <a class="brand" href="/">
+      {site.avatar && <img src={site.avatar} width="34" height="34" alt="" />}
+      <span class="brand-text">{site.title}</span>
+    </a>
+    <div class="internal-links">
+      {navigation.map(([url,label]) =>
+        <a href={url} aria-current={active === url ? 'page' : undefined}>{label}</a>
+      )}
+    </div>
+    <div class="social-links">
+      <a class="quick-search" href="/archive/#search" title="搜索文章" aria-label="搜索文章">
+        <svg aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" viewBox="0 0 24 24">
+          <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5" />
+        </svg>
+      </a>
+      {paper ? <button hidden id="color-mode" type="button" title="切换深浅色" aria-label="深色模式" aria-pressed="false">
+        <svg aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.7" viewBox="0 0 24 24">
+          <path class="crescent" d="M20.5 13.8A9 9 0 0 1 10.2 3.5a8.7 8.7 0 1 0 10.3 10.3Z" />
+          <g class="rays"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+        </svg>
+      </button> : origin && <a href="/rss.xml" aria-label="RSS 订阅" title="RSS 订阅">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none">
+          <circle cx="5" cy="19" r="1.15" fill="currentColor"/><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/>
+        </svg>
+      </a>}
+    </div>
+  </nav>
+  {paper && <script is:inline>
+    (() => {
+      const button = document.getElementById('color-mode');
+      const root = document.documentElement;
+      function update() {
+        const dark = root.dataset.theme === 'dark';
+        button.setAttribute('aria-pressed',String(dark));
+        button.title = dark ? '切换为浅色' : '切换为深色';
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content',dark ? '#212737' : '#fdfdfd');
+      }
+      button.hidden = false;
+      button.addEventListener('click', () => {
+        root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+        update();
+        try { localStorage.setItem('astrodesk-paper-mode',root.dataset.theme); } catch {}
+      });
+      update();
+    })();
+  </script>}
+</header>

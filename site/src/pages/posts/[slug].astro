@@ -1,0 +1,30 @@
+---
+import Shell from '../../components/Shell.astro';
+import Meta from '../../components/Meta.astro';
+import { href, posts, site, theme } from '../../lib.js';
+export function getStaticPaths() {
+  return posts.map((post, index) => ({ params: { slug: post.slug }, props: { index } }));
+}
+const { index } = Astro.props;
+const post = posts[index];
+const earlier = posts[index+1];
+const later = posts[index-1];
+---
+<Shell path={href(post)} title={post.title} post={post} summary={post.summary}>
+  <article class="page reading">
+    {theme==='blog' && post.cover && <img class="hero-image" src={post.cover} alt={post.coverAlt} />}
+    <header class="narrow">
+      <Meta post={post} full />
+      <h1>{post.title}</h1>
+      {site.showTags && post.tags.length > 0 && <div class="chips">
+        {post.tags.map(tag => <a href={'/archive/?tag='+encodeURIComponent(tag)}>#{tag}</a>)}
+      </div>}
+    </header>
+    {theme!=='blog' && post.cover && <img class="hero-image" src={post.cover} alt={post.coverAlt} />}
+    <div class="narrow prose" set:html={post.html} />
+    <nav class="narrow pager" aria-label="更多文章">
+      {earlier ? <a href={href(earlier)}><small>← 上一篇</small>{earlier.title}</a> : <a href="/archive/"><small>← 归档</small>全部文章</a>}
+      {later ? <a href={href(later)}><small>下一篇 →</small>{later.title}</a> : <a href="/"><small>首页 →</small>最近文章</a>}
+    </nav>
+  </article>
+</Shell>

@@ -1,0 +1,10 @@
+---
+import { dateLabel, site } from '../lib.js';
+const { post, full = false } = Astro.props;
+---
+<div class="meta">
+  {post.category && <span class="category">{post.category}</span>}
+  {site.showDate && post.date && <time datetime={post.date}>{dateLabel(post.date)}</time>}
+  <span>{post.minutes} 分钟{full && '阅读'}</span>
+  {full && <span>{site.author}</span>}
+</div>

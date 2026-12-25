@@ -1,0 +1,28 @@
+---
+/* Adapted from markhorn-dev/astro-nano index and ArrowCard. See public/licenses/astronano-MIT.txt. */
+import { href, posts, site, dateLabel, origin } from '../lib.js';
+---
+<section class="nano-intro">
+  <h1>你好，我是 {site.author} <span aria-hidden="true">👋🏻</span></h1>
+  {site.subtitle && <p>{site.subtitle}</p>}
+  <a href="/about/">关于我 ↗</a>
+  {site.email && <a href={'mailto:'+site.email}>联系我 ↗</a>}
+  {origin && <a href="/rss.xml">RSS 订阅 ↗</a>}
+</section>
+<section class="nano-posts">
+  <header><h2>近期文章</h2><a href="/archive/">全部文章 →</a></header>
+  {posts.slice(0,8).map(post=>
+    <a class="nano-arrow" href={href(post)}>
+      <div>
+        <h3>{post.title}</h3>
+        <p>{post.summary}</p>
+        {site.showDate && post.date && <time datetime={post.date}>{dateLabel(post.date)}</time>}
+      </div>
+      <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <line x1="5" y1="12" x2="19" y2="12" />
+        <polyline points="12 5 19 12 12 19" />
+      </svg>
+    </a>
+  )}
+  {posts.length===0 && <p>暂时没有文章。</p>}
+</section>

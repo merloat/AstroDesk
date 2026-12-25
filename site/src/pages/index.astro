@@ -1,0 +1,55 @@
+---
+import FuwariHome from '../components/FuwariHome.astro';
+import NanoHome from '../components/NanoHome.astro';
+import SeasonBanner from '../components/SeasonBanner.astro';
+import Shell from '../components/Shell.astro';
+import PaperHome from '../components/PaperHome.astro';
+import BlogHome from '../components/BlogHome.astro';
+import WelcomeArt from '../components/WelcomeArt.astro';
+import Meta from '../components/Meta.astro';
+import Arrow from '../components/Arrow.astro';
+import Print from '../components/Print.astro';
+import { href, posts, site, seasonal, theme } from '../lib.js';
+const isLens = theme==='lens';
+const latest = posts.slice(0, isLens || theme==='wheat' ? 9 : 10);
+---
+<Shell active="/">
+  {theme==='astropaper' ? <PaperHome /> : theme==='blog' ? <BlogHome /> :
+    theme==='fuwari' ? <FuwariHome /> : theme==='astronano' ? <NanoHome /> : <>
+  {seasonal ? <SeasonBanner /> : <section class="welcome">
+    <div class="intro">
+      <p class="eyebrow">{site.author} <span aria-hidden="true">/</span> {theme==='ink' ? '文字与日常' : isLens ? '影像手记' : '个人日志'}</p>
+      <h1>{site.title}</h1>
+      {site.subtitle && <p class="subtitle">{site.subtitle}</p>}
+    </div>
+    {!isLens && <WelcomeArt />}
+  </section>}
+  <section aria-labelledby="latest">
+    <div class="section-head">
+      <h2 id="latest">{isLens ? '近期作品' : '最近文章'}</h2>
+      <a class="more" href="/archive/">全部 {posts.length} 篇 <Arrow /></a>
+    </div>
+    {latest.length ? <div class="collection">
+      {latest.map((post,i) =>
+        <article class="entry">
+          <a class="entry-link" href={href(post)}>
+            {(post.cover || isLens || theme==='wheat') && <div class="media">
+              {post.cover ? <img alt={post.coverAlt} src={post.cover} loading={i===0?'eager':'lazy'} /> : <Print number={i}/>}
+            </div>}
+            <div class="copy">
+              <Meta post={post} />
+              <h3>{post.title}</h3>
+              {post.summary && <p class="excerpt">{post.summary}</p>}
+              {site.showTags && post.tags.length > 0 && <div class="chips">{post.tags.slice(0,3).map(tag => <span>#{tag}</span>)}</div>}
+            </div>
+          </a>
+        </article>)}
+    </div> :
+      <div class="empty">
+        <h3>第一篇文章正在酝酿中</h3>
+        <a class="more" href="/about/">认识一下作者 <Arrow /></a>
+      </div>}
+    {latest.length < posts.length && <a class="more end-link" href="/archive/">浏览更早的文章 <Arrow /></a>}
+  </section>
+  </>}
+</Shell>

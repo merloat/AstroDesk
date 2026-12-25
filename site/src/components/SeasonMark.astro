@@ -1,0 +1,13 @@
+---
+import { theme } from '../lib.js';
+---
+<svg width="34" height="34" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
+  {theme==='wheat' ? <g transform="rotate(30 20 20)">
+    <path d="M20 38V10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M20 12Q15 8 20 1Q25 8 20 12"/>
+    {[0,7,14].map(y=><path transform={'translate(0 '+y+')'} d="M19.5 15Q12 14 12 6Q19.5 8.5 19.5 15 M20.5 15Q28 14 28 6Q20.5 8.5 20.5 15"/>)}
+  </g> : <g>
+    <path d="M5 36Q12 19 33 6M12 25Q19 20 28 21M17 18Q17 11 15 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M21 14Q25 4 39 4Q32 13 21 14 M25 11Q29 9 38 18Q29 18 25 11 M16 17Q9 11 12 2Q18 8 16 17 M13 22Q5 22 3 11Q10 14 13 22 M19 22Q29 15 37 26Q25 25 19 22 M18 22Q25 24 23 37Q17 31 18 22"/>
+  </g>}
+</svg>

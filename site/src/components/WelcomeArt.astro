@@ -1,0 +1,47 @@
+---
+import { theme } from '../lib.js';
+---
+{theme==='ink' ?
+<svg class="ink-view" viewBox="0 0 370 204" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#777c70" stop-opacity=".36" /><stop offset="1" stop-color="#777c70" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#faf8f3" /><stop offset=".22" stop-color="#faf8f3" stop-opacity="0"/><stop offset=".86" stop-color="#faf8f3" stop-opacity="0"/><stop offset="1" stop-color="#faf8f3" />
+    </linearGradient>
+  </defs>
+  <circle cx="257" cy="60" r="32" fill="var(--swatch)" opacity=".84" />
+  <path fill="url(#water)" d="M7 145Q52 122 87 108T128 84C146 75 146 88 153 82S165 80 168 79S179 81 184 78S203 91 223 100Q239 99 246 108Q297 113 332 129L365 154H0Z"/>
+  <path fill="url(#water)" d="M0 166Q54 153 91 133Q152 90 175 96Q200 97 228 121Q257 115 293 96T341 81L379 65V164Z"/>
+  <path fill="url(#water)" d="M0 164Q27 146 47 135C66 128 80 122 91 125S128 132 136 137Q151 139 161 145Q193 151 207 161V186H0Z"/>
+  <path fill="#5d6357" opacity=".47" d="M231 157Q263 151 282 140T315 119Q330 105 356 107L369 113V159Z"/>
+  <g stroke="#5d6357" stroke-linecap="round" opacity=".5">
+    <path d="M181 158h125m-66 6h87m-118 2h36m11 6h40M64 161h71m-55 5h40m2 7h44"/>
+    <path d="M55 175h66m86 2h24m-74 8h70" opacity=".55"/>
+  </g>
+  <path d="M147 164l33-2-4 4h-23Zm20-3-1-24 9 23Zm-3 0-2-10-5 10Z" fill="#404337"/>
+  <g stroke="#55584d" stroke-width="1.4" stroke-linecap="round"><path d="M108 54q6-1 9 3 0-4 7-6m5 10q4 0 6 2 1-3 5-4m-50 5q4-1 6 2 1-4 5-5"/></g>
+  <path fill="url(#light)" d="M0 0h370v204H0z"/>
+</svg> :
+<svg class="orbit-view" viewBox="0 0 360 255" aria-hidden="true" fill="none">
+  <defs>
+    <radialGradient id="planet" cx=".25" cy=".15" r=".88">
+      <stop stop-color="var(--swatch)" /><stop offset=".35" stop-color="#594e92"/><stop offset=".75" stop-color="#23243d"/><stop offset="1" stop-color="#161828"/>
+    </radialGradient>
+    <linearGradient id="shine"><stop stop-color="#9890dd" stop-opacity=".1"/><stop offset=".5" stop-color="#faf0ff"/><stop offset="1" stop-color="#8c85dc" stop-opacity=".1"/></linearGradient>
+  </defs>
+  {Array.from({length:60}, (_,i) => <circle cx={10+((i*73+i*i*17)%340)} cy={5+((i*109+i*i*5)%239)} fill="#f1f1ff" r={i%7===0 ? 1.3:.65} opacity={.22+(i%8)*.085} />)}
+  <g transform="translate(193 127) rotate(-28)">
+    <g stroke="var(--swatch)" stroke-width=".7">
+      <ellipse rx="166" ry="82" opacity=".19"/><ellipse rx="153" ry="65" opacity=".23"/>
+      <ellipse rx="143" ry="42" opacity=".52"/><ellipse rx="124" ry="97" transform="rotate(61)" opacity=".2"/>
+    </g>
+    <circle r="66" fill="url(#planet)" stroke="var(--swatch)" stroke-width=".4"/>
+    <path d="M-143 0a143 42 0 0 0 286 0" stroke="url(#shine)" stroke-width="1.4"/>
+    <path d="M-143 0a143 38 0 0 0 286 0" stroke="url(#shine)" opacity=".5"/>
+    <circle cx="-121" cy="40" fill="#d9cfff" r="3"/>
+    <circle cx="98" cy="-66" fill="var(--swatch)" r="6"/>
+  </g>
+  <path fill="#e9deff" d="M90 35q0 12 11 12-11 0-11 12 0-12-11-12 11 0 11-12m172 140q0 8 8 8-8 0-8 8 0-8-8-8 8 0 8-8"/>
+</svg>}

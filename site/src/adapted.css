@@ -1,0 +1,199 @@
+/*
+ * AstroDesk adaptations. See /licenses/ for upstream notices.
+ * AstroPaper, Copyright (c) 2023 Sat Naing, MIT.
+ * Blog, Copyright (c) 2021 Fred K. Schott, MIT.
+ * Only the Blog page index and header were ported from Astro's example.
+ * Article typography is inherited from AstroDesk.
+ */
+.astropaper {
+  --paper:#fdfdfd; --text:#282728; --secondary:#484953; --muted:#646873; --line:#e7e6e6;
+  --width:736px; --radius:8px; --gutter:clamp(20px,4vw,32px);
+}
+.astropaper[data-font=default] {--face:"Menlo",ui-monospace,"SFMono-Regular",Consolas,"PingFang SC","Microsoft YaHei",monospace}
+.astropaper[data-theme=dark] {
+  color-scheme:dark;
+  --paper:#212737; --text:#eaedf3; --secondary:#d6dce9; --muted:#afb9ca; --line:#3b4960;
+  --accent:var(--paper-dark-accent,#ff8331) !important; --swatch:var(--paper-dark-accent,#ff8331) !important;
+}
+.astropaper body { font-family:var(--face) }
+.astropaper a {transition:none}
+.astropaper .page h1,.blog .page h1 {text-wrap:balance}
+.astropaper :target {scroll-margin-top:16px}
+.astropaper :focus-visible {outline:2px dashed var(--accent)}
+.astropaper .page {padding-top:45px}
+.astropaper .page h1 {font-size:clamp(28px,4vw,39px)}
+.astropaper .reading header {margin-bottom:32px}
+.astropaper .narrow {width:100%}
+.astropaper .prose {font-size:17px; line-height:1.94}
+.astropaper .prose a,.paper-links a,.paper-link:hover,.paper-link:focus-visible {text-decoration:underline dashed; text-underline-offset:5px; text-decoration-thickness:1px}
+.astropaper .prose a:hover,.paper-links a:hover {text-decoration-style:solid}
+.astropaper .taglist button {border-radius:5px}
+.astropaper footer {margin-top:60px}
+.paper-head {padding-block:23px;border-bottom:1px solid var(--line)}
+.paper-head nav, .blog-head nav,.internal-links,.social-links {display:flex;align-items:center;justify-content:space-between}
+.paper-head nav {gap:28px}
+.paper-head .brand {font-size:22px;font-weight:650;margin-right:auto}
+.internal-links, .social-links {flex-shrink:0;white-space:nowrap}
+.paper-head .internal-links {gap:28px;font-weight:550;font-size:16px}
+.paper-head [aria-current] {text-decoration:underline wavy;text-underline-offset:7px;text-decoration-thickness:1.5px}
+.paper-head .social-links {gap:18px}
+.paper-head .social-links>* {padding:4px}
+.paper-head button {cursor:pointer;border:0;background:none;color:inherit;font:inherit}
+.paper-head button:hover {color:var(--accent)}
+.astropaper[data-theme=dark] .crescent,.astropaper:not([data-theme=dark]) .rays {display:none}
+.paper-hero {padding:48px 0 30px;border-bottom:1px solid var(--line)}
+.paper-hero h1 {font-size:clamp(33px,4vw,48px);line-height:1.4;letter-spacing:-.04em;margin-bottom:19px}
+.paper-hero p {line-height:1.8;font-size:17px}
+.paper-hero .feed {display:inline-block;margin-left:14px;color:var(--accent);vertical-align:baseline}
+.paper-links {display:flex;flex-wrap:wrap;gap:24px;margin-top:14px;font-size:15px}
+.paper-links a {text-decoration-color:var(--muted)}
+.paper-section {padding-top:34px}
+.paper-section + .paper-section {margin-top:30px;border-top:1px solid var(--line)}
+.paper-section h2 {font-size:23px;letter-spacing:.04em}
+.paper-section ul {list-style:none;padding:0;margin:0}
+.paper-section li {margin-top:24px}
+.paper-link {color:var(--accent);display:inline-block}
+.paper-link h3 {font-size:19px;font-weight:600;line-height:1.55}
+.paper-meta {display:flex;flex-wrap:wrap;gap:5px 15px;align-items:center;color:var(--muted);font:13px/1.5 var(--face);margin:5px 0}
+.paper-meta time {display:inline-flex;gap:7px;align-items:center;font-variant-numeric:tabular-nums}
+.paper-section p {font-size:16px;line-height:1.75;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.paper-all, .blog-all {display:flex;width:fit-content;margin:48px auto 0;font-weight:550;font-size:15px}
+@media(max-width:620px) {
+  .paper-head {padding-block:16px}
+  .paper-head nav {gap:11px;flex-wrap:wrap}
+  .paper-head .brand {font-size:19px;max-width:calc(100% - 95px)}
+  .paper-head .social-links {gap:12px}
+  .paper-head .internal-links {width:100%;order:3;justify-content:flex-start;gap:24px;font-size:14px}
+  .paper-head [aria-current] {text-underline-offset:5px}
+  .paper-hero {padding:30px 0 24px}
+  .paper-hero h1 {margin-bottom:12px}
+  .paper-section {padding-top:26px}
+  .paper-section h2 {font-size:20px}
+  .paper-link h3 {font-size:18px}
+  .paper-section li {margin-top:20px}
+  .paper-all {margin-top:32px}
+}
+
+.blog {
+  --paper:#fff; --text:#0f1219; --secondary:#222939; --muted:#536a99; --line:#e5e9f0;
+  --width:960px; --radius:12px; --gutter:clamp(18px,4vw,40px);
+  --lift:0 2px 6px #60739f30, 0 8px 24px #60739f38, 0 16px 32px #60739f38;
+}
+.blog[data-font=default] {--face:var(--sans)}
+.blog body {background:linear-gradient(180deg,#f0f3f9 0,#fff 560px)}
+.blog-head {padding:0 max(20px, (100% - 1440px)/2);background:#fff;box-shadow:0 2px 8px #0f12190c}
+.blog-head nav {gap:16px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+.blog-head .brand {font-size:20px;width:fit-content;max-width:100%}
+.blog-head .internal-links {gap:4px}
+.blog-head .internal-links a {padding:22px 15px 18px;line-height:1.6;border-bottom:4px solid transparent;font-size:17px}
+.blog-head .internal-links [aria-current] {color:var(--accent);border-bottom-color:var(--swatch);font-weight:650}
+.blog-head .social-links {justify-self:end;gap:18px}
+.blog-home {padding-top:46px}
+.blog-home .visually-hidden {position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap}
+.blog-home ul {display:flex;flex-wrap:wrap;gap:2rem;list-style:none;margin:0;padding:0}
+.blog-home li {width:calc(50% - 1rem);min-width:0}
+.blog-home li:first-child {width:100%;margin-bottom:.5rem;text-align:center}
+.blog-home li:first-child .title {font-size:clamp(29px,3.45vw,2.369rem);margin-top:20px}
+.blog-home .media {width:100%;aspect-ratio:2;overflow:hidden;border-radius:12px;transition:box-shadow .24s ease}
+.blog-home a:hover .media {box-shadow:var(--lift)}
+.blog-home li a {display:block}
+.blog-home .title {color:var(--text);margin-top:15px;font-size:25px;line-height:1.35;transition:color .2s ease}
+.blog-home .date {margin-top:6px;color:var(--muted);font-size:16px;transition:color .2s ease}
+.blog-home .date span:not(:first-child)::before {content:"·";margin-inline:9px}
+.blog-home li a:hover :is(.title,.date) {color:var(--accent)}
+.blog-home .excerpt {margin:10px 0 0;font-size:16px}
+.blog .page {padding-top:clamp(32px,5vw,58px)}
+.blog .reading header,.blog .about {text-align:center}
+.blog .reading .meta,.blog .reading .chips {justify-content:center}
+.blog .reading .hero-image {width:100%;max-height:unset;margin-bottom:38px;box-shadow:var(--lift)}
+.blog .reading header {padding-bottom:28px;border-bottom:1px solid var(--line)}
+.blog .reading h1 {font-size:clamp(27px,4.3vw,44px);line-height:1.35}
+.blog .about .portrait {margin-inline:auto}
+.blog .prose {color:var(--secondary)}
+.blog .prose blockquote {border-width:4px}
+.blog .prose pre,.blog .prose code {background:var(--line)}
+.blog footer {margin-top:72px}
+@media(max-width:720px) {
+  .blog-head nav {display:flex;gap:12px}
+  .blog-head .social-links {display:none}
+  .blog-head .brand {font-size:17px}
+  .blog-head .internal-links {gap:7px}
+  .blog-head .internal-links a {padding:18px 5px 15px;font-size:14px;border-bottom-width:3px}
+  .blog-home {padding-top:25px}
+  .blog-home ul {gap:30px}
+  .blog-home li {width:100%;text-align:center}
+  .blog-home li:first-child {margin-bottom:0}
+  .blog-home li .title,.blog-home li:first-child .title {font-size:clamp(21px,5vw,25px);margin-top:13px}
+  .blog-home .date {font-size:14px}
+  .blog .reading .hero-image {margin-bottom:30px}
+}
+
+/* Fuwari by saicaca and AstroNano by Mark Horn. MIT notices in public/licenses/. */
+:is(.fuwari,.astronano)[data-font=default] { --face:var(--sans) }
+:is(.fuwari,.astronano) .initial { display:grid;place-items:center;background:var(--accent);color:white;border-radius:10px;flex:0 0 32px;height:32px }
+.fuwari { --width:1150px; --paper:color-mix(in srgb,var(--swatch) 9%,white); --text:#232933; --secondary:#4e5a6c; --muted:#616d7d; --line:#dfe5ef; --radius:16px; --gutter:clamp(14px,4vw,56px) }
+.fu-banner { position:absolute;inset:0 0 auto;height:335px;background:linear-gradient(155deg,var(--swatch),var(--paper)) }
+.fu-banner img { width:100%;height:100%;object-fit:cover;object-position:center 50% }
+.fuwari :is(.mast,main,footer) { position:relative }
+.fuwari .mast { border:0;background:white;border-radius:0 0 18px 18px;padding:16px 26px }
+.fuwari main { margin-top:184px }
+.fuwari .page { background:white;border-radius:18px;padding:clamp(20px,4vw,48px);width:min(100%,828px);margin-inline:auto }
+.fu-home { display:grid;grid-template-columns:24% minmax(0,1fr);gap:18px }
+.fu-profile,.fu-tags,.fu-card,.fu-more { display:block;padding:14px;border-radius:18px;background:white;margin-bottom:18px }
+.fu-profile,.fu-more { text-align:center }
+.fu-profile :is(svg,img) { object-fit:cover;border-radius:12px;width:100%;aspect-ratio:1.15 }
+.fu-profile h1 { font-size:21px;margin:15px auto 8px }
+.fu-profile h1::after { content:'';display:block;margin:7px auto 0;width:21px;height:4px;border-radius:5px;background:var(--swatch) }
+.fu-profile p { font-size:14px;color:var(--muted);margin-bottom:7px }
+.fu-tags { padding:20px }
+.fu-tags h2 { font-size:17px;margin:0 0 12px 10px }
+.fu-tags a,.fuwari .category { display:inline-block;background:var(--paper);border-radius:7px;color:var(--accent);padding:3px 9px }
+.fu-tags a { font-size:14px;margin:3px 6px 3px 0 }
+.fu-tags a:hover { background:var(--accent);color:white }
+.fu-card { display:flex;gap:16px;align-items:stretch;justify-content:space-between }
+.fu-card>div { padding:16px 6px 16px 20px;min-width:0 }
+.fu-card h2 { font-size:clamp(21px,2.3vw,28px);margin-bottom:11px }
+.fu-card h2,.fu-tags h2 { position:relative }
+.fu-card h2::before,.fu-tags h2::before { content:'';position:absolute;left:-15px;top:.22em;width:4px;height:.95em;border-radius:3px;background:var(--swatch) }
+.fu-card p { font-size:15px;line-height:1.8;color:var(--secondary);margin-top:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden }
+.fu-card>img { width:28%;height:auto;aspect-ratio:1.4;object-fit:cover;border-radius:12px;min-height:156px;transition:filter .2s }
+.fu-card:hover>img { filter:brightness(.88) }
+.fu-card>span { display:grid;place-items:center;color:var(--accent);background:var(--paper);width:48px;flex:none;font-size:30px;border-radius:12px }
+.fu-more { color:var(--accent);font-weight:600 }
+@media(max-width:760px) {
+  .fu-home { display:block }
+  .fu-banner { height:230px }
+  .fuwari main { margin-top:106px }
+  .fuwari .mast { padding:12px;gap:9px }
+  .fu-home aside .fu-tags { display:none }
+  .fu-profile { display:grid;grid-template-columns:62px auto;gap:4px 13px;text-align:left;align-items:center }
+  .fu-profile :is(svg,img) { grid-row:span 2;aspect-ratio:1 }
+  .fu-profile h1,.fu-profile p { margin:0 }
+  .fu-profile h1::after { display:none }
+  .fu-card { flex-direction:column-reverse;gap:5px }
+  .fu-card>img { width:100%;aspect-ratio:2.35;min-height:0 }
+  .fu-card>span { display:none }
+  .fu-card>div { padding:12px 4px 8px 15px }
+}
+
+.astronano { --width:624px;--paper:#fff;--text:#1c1d20;--secondary:#50535a;--muted:#686b72;--line:#dddfe2;--radius:9px }
+.astronano .mast { border:0 }
+.astronano .initial { background:var(--text);border-radius:50% }
+.astronano .page h1 { font-size:clamp(28px,5vw,36px) }
+.nano-intro { margin:48px 0 62px }
+.nano-intro h1 { font-size:25px }
+.nano-intro p { margin:13px 0;color:var(--secondary) }
+.nano-intro a,.nano-posts header a { color:var(--accent);font-size:14px }
+.nano-intro a { display:inline-block;margin-right:20px;text-decoration:underline;text-underline-offset:4px }
+.nano-posts header { display:flex;align-items:center;justify-content:space-between;margin-bottom:18px }
+.nano-posts h2 { font-size:19px }
+.nano-arrow { display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px;padding:15px 16px 15px 19px;border:1px solid var(--line);border-radius:9px;transition:background .3s,color .3s }
+.nano-arrow>div { min-width:0;flex:1 }
+.nano-arrow h3 { font-size:17px }
+.nano-arrow p { white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:14px;color:var(--secondary);margin:4px 0 }
+.nano-arrow time { color:var(--muted);font:12px var(--mono) }
+.nano-arrow:hover { background:color-mix(in srgb,var(--swatch) 5%,white) }
+.nano-arrow :is(line,polyline) { transition:transform .3s;transform-origin:center }
+.nano-arrow line { transform:scaleX(0) }
+.nano-arrow polyline { transform:translateX(-4px) }
+.nano-arrow:is(:hover,:focus-visible) :is(line,polyline) { transform:none }

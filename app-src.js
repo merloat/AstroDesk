@@ -1,0 +1,872 @@
+import {enhancePicker,closePicker} from './picker.js';
+import {Editor} from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import Image from '@tiptap/extension-image';
+import Placeholder from '@tiptap/extension-placeholder';
+import {Wheat,Leaf,Heart,Bookmark,Boxes,WandSparkles,ClipboardCheck,Globe2,ArrowLeftRight,ChevronUp,FileText,PenLine,Plus,Image as Picture,Globe,Palette,CloudUpload,Settings2,History,Trash2,Sun,Moon,Monitor,ChevronRight,ChevronLeft,ChevronDown,Check,Search,LayoutGrid,List,Ellipsis,Eye,FolderOpen,ArrowUpRight,ArrowRight,ArrowDownUp,BookOpen,Copy,ArchiveRestore,HardDrive,Clock3,Download,Upload,Database,TriangleAlert,X,ExternalLink,Link,Unlink,Bold,Italic,Heading2,Heading3,Strikethrough,ListOrdered,Quote,Code,Minus,Undo2,Redo2,PanelRight,Maximize2,Minimize2,Smartphone,ScreenShare,Save,FileArchive,Server,Cloud,KeyRound,ShieldCheck,CheckCircle2,Lock,PlusCircle,BookHeart,Info,Sparkles,Tag,Brush,Type,Send,RefreshCw,FilePlus,Feather,NotebookPen,PanelLeft,ImagePlus,Folder,HelpCircle,Library,SquarePen,SlidersHorizontal,CircleDot,AlignLeft,SquareArrowOutUpRight,CloudCheck,SquareDashed,RotateCcw,Inbox,Mail,FileDown,EllipsisVertical} from 'lucide';
+const icons={Wheat,Leaf,Heart,Bookmark,Boxes,WandSparkles,ClipboardCheck,Globe2,ArrowLeftRight,ChevronUp,FileText,PenLine,Plus,Picture,Globe,Palette,CloudUpload,Settings2,History,Trash2,Sun,Moon,Monitor,ChevronRight,ChevronLeft,ChevronDown,Check,Search,LayoutGrid,List,Ellipsis,Eye,FolderOpen,ArrowUpRight,ArrowRight,ArrowDownUp,BookOpen,Copy,ArchiveRestore,HardDrive,Clock3,Download,Upload,Database,TriangleAlert,X,ExternalLink,Link,Unlink,Bold,Italic,Heading2,Heading3,Strikethrough,ListOrdered,Quote,Code,Minus,Undo2,Redo2,PanelRight,Maximize2,Minimize2,Smartphone,ScreenShare,Save,FileArchive,Server,Cloud,KeyRound,ShieldCheck,CheckCircle2,Lock,PlusCircle,BookHeart,Info,Sparkles,Tag,Brush,Type,Send,RefreshCw,FilePlus,Feather,NotebookPen,PanelLeft,ImagePlus,Folder,HelpCircle,Library,SquarePen,SlidersHorizontal,CircleDot,AlignLeft,SquareArrowOutUpRight,CloudCheck,SquareDashed,RotateCcw,Inbox,Mail,FileDown,EllipsisVertical};
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const html=(s,v)=>{if($(s))$(s).innerHTML=v};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ic=(key,size=17)=>key?`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${(icons[key]||icons.Info).map(([t,a])=>`<${t} ${Object.entries(a).map(([k,v])=>k+'="'+v+'"').join(' ')}/>`).join('')}</svg>`:'';
+const btn=(a,label='',icon='',cls='',tip='',more='')=>`<button type="button" data-do="${esc(a)}" class="${cls} ${label?'':'icon'}" ${tip?'aria-label="'+esc(tip)+'" title="'+esc(tip)+'"':''} ${more}>${ic(icon)}${esc(label)}</button>`;
+const label=(title,body,hint='',cls='')=>`<label class="field ${cls}"><span>${esc(title)}</span>${body}${hint?' <small>'+esc(hint)+'</small>':''}</label>`;
+const input=(name,title,value,placeholder='',hint='',other='')=>label(title,`<input id="${name}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${other}>`,hint);
+const area=(name,title,v,place,opts='')=>label(title,`<textarea id="${name}" placeholder="${esc(place)}" ${opts}>${esc(v)}</textarea>`);
+const check=(name,title,on)=>`<label class="switch"><span>${esc(title)}</span><input type="checkbox" id="${name}" ${on?'checked':''}></label>`;
+const val=k=>$('#'+k)?.value??'';
+const fmt=d=>new Date(d).toLocaleString('zh-CN',{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10)};
+const readText=s=>{const t=document.createElement('template');t.innerHTML=s;return t.content.textContent.trim()};
+const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('');
+const wait=t=>new Promise(r=>setTimeout(r,t));
+const size=n=>n>1048576?(n/1048576).toFixed(1)+' MB':Math.ceil(n/1024)+' KB';
+const call=async(action,payload={})=>{try{return await window.webkit.messageHandlers.bridge.postMessage({action,payload:JSON.parse(JSON.stringify(payload))})}catch(e){throw Error(e.message||String(e))}};
+let db,page='home',filter='all',layout='list',q='',sort='edited',mode='auto',editor=null,current=null,dirty=false,saveTimer,savePending,version=0,moving=false,saveIssue='',settingDirty=false,connDirty=false,connTab='cf',mediaFor='',library=[],versions=[],lastPage='home',previewPath='/',tokens={},projects=[],autoTimer,preparing=false;
+const themes={wheat:['麦穗','米黄纸面，麦田落日与暖棕文字。','#954b22'],bamboo:['青竹','浅绿底色，竹影山水与深绿文字。','#21634d'],ink:['纸页','暖白纸色，适合专注阅读。','#a24d34'],lens:['映像','以封面为主角的影像杂志。','#126559'],orbit:['夜航','深色时间线，收集灵感。','#b4a1ff'],astropaper:['AstroPaper','等宽字体、深浅切换与蓝色标题。','#006cac'],blog:['Astro Blog','全幅首图与双栏图集。','#2337ff'],fuwari:['Fuwari','全宽横幅与作者侧栏。','#5278c4'],astronano:['AstroNano','个人名片与动态文章列表。','#256d56']};
+const labels={all:'全部',draft:'草稿',ready:'可发布',sample:'示例',trash:'最近删除'};
+const pages={home:['文章','NotebookPen'],media:['素材库','Picture'],trash:['最近删除','Trash2'],themes:['外观主题','Palette'],settings:['网站设置','Settings2'],publish:['发布与连接','CloudUpload'],ai:['AI 服务','Sparkles'],backup:['备份与恢复','History'],guide:['新手指南','BookOpen']};
+const posts=()=>db.posts.filter(p=>p.status!=='trash');
+const ready=()=>db.posts.filter(p=>p.status==='ready');
+const pick=id=>db.posts.find(p=>p.id===id);
+let toastID;
+function toast(s,error=false){clearTimeout(toastID);const t=$('#toast');t.className='show '+(error?'error':'');t.innerHTML=ic(error?'TriangleAlert':'CheckCircle2',18)+'<span>'+esc(s)+'</span>';toastID=setTimeout(()=>{t.className=''},error?6800:3000)}
+function error(e){toast(e.message||String(e),true)}
+async function busy(message,f){if(preparing)throw Error('上一步还在进行。');preparing=true;html('#wait',`<div class="busy"><b class="spin"></b>${esc(message)}</div>`);try{return await f()}finally{html('#wait','');preparing=false}}
+function show(title,body,foot='',cls=''){closePicker();$('#shell').inert=true;html('#overlay',`<section class="modal ${cls}"><div class="modalhead"><h2>${esc(title)}</h2>${btn('close','','X','clear','关闭')}</div><div class="modalbody">${body}</div>${foot?'<footer>'+foot+'</footer>':''}</section>`)}
+function close(){$('#shell').inert=false;html('#overlay','');mediaFor=''}
+let confirmResolve;
+function ask(title,msg,yes='确认',danger=false){
+ return new Promise(resolve=>{confirmResolve=resolve;$('#overlay').inert=true;$('#shell').inert=true;html('#confirm',`<section class="modal confirm"><div class="modalbody"><div class="bubble ${danger?'red':''}">${ic(danger?'TriangleAlert':'Info',24)}</div><h2>${esc(title)}</h2><p>${esc(msg)}</p></div><footer>${btn('no','取消')}${btn('yes',yes,'',danger?'danger':'primary')}</footer></section>`);$('#confirm button').focus()})
+}
+function respond(ok){html('#confirm','');$('#overlay').inert=false;$('#shell').inert=!!$('#overlay .modal');const f=confirmResolve;confirmResolve=null;f?.(ok)}
+const modes=[['auto','Monitor','跟随系统'],['light','Sun','浅色'],['dark','Moon','深色'],['wheat','Wheat','麦穗 · 米黄'],['bamboo','Leaf','青竹 · 浅绿']];
+function setMode(m){if(!modes.some(t=>t[0]===m))m='auto';mode=m;document.body.dataset.theme=m==="auto"?(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"):m;try{localStorage.setItem('mode',mode)}catch{}}
+function sidebar(){
+ const item=(k,n='')=>`<button data-do="go:${k}" class="nav ${page===k||k==='home'&&page==='edit'?'selected':''}">${ic(pages[k][1],18)}${pages[k][0]}${n!==''?'<small>'+n+'</small>':''}</button>`;
+ html('#sidebar',`<button data-do="spaces" class="brand" title="管理和切换站点"><img src="art/icon.png" width="44"><div><b>星笺 <em>2</em></b><small>${esc(db.site.title)}</small></div>${ic("ChevronDown",15)}</button>
+ <div class="navgroup"><small>内容</small>${item('home',posts().length)}${item('media')}${item('trash',db.posts.filter(p=>p.status==='trash').length||'')}</div>
+ <div class="navgroup"><small>网站</small>${item('themes')}${item('settings')}${item('publish')}${item('ai')}${item('backup')}</div>
+ <div class="sidebottom">${item('guide')}<div class="modes"><small>应用外观<span>${modes.find(t=>t[0]===mode)[2]}</span></small><div class="seg" role="group" aria-label="应用外观">${modes.map(([s,i,t])=>btn('mode:'+s,'',i,mode===s?'active':'',t,`aria-pressed="${mode===s}"`)).join('')}</div></div></div>`)
+}
+function head(title,actions='',left=''){html('#head',`<div class="drag">${left}<h1>${esc(title)}</h1></div><div class="tools">${actions}</div>`)}
+const previewBtn=()=>btn('preview','预览网站','Eye','subtle','预览网站 ⌘P');
+function section(t,desc=''){return `<div class="intro"><h2>${esc(t)}</h2>${desc?'<p>'+esc(desc)+'</p>':''}</div>`}
+const pane=(t,con,ico='',desc='')=>`<div class="pane"><h3>${ic(ico,18)}${esc(t)}</h3>${desc?'<p>'+esc(desc)+'</p>':''}${con}</div>`;
+const empty=(title,desc,actions='',ico='Inbox')=>`<div class="empty">${ic(ico,36)}<h3>${esc(title)}</h3><p>${esc(desc)}</p>${actions}</div>`;
+function home(){
+ const trash=page==='trash';
+ head(trash?'最近删除':'文章',`<div class="search">${ic('Search',16)}<input type="search" id="query" aria-label="搜索文章" value="${esc(q)}" placeholder="搜索文章"><kbd>⌘F</kbd></div>${trash?'':btn('new','写文章','Plus','primary','写文章 ⌘N')}`);
+ html('#body',`<div class="content home">${trash?section('最近删除','文章会一直保留在这里，恢复后默认存为草稿。'):`<div class="banner"><div class="site-title"><h2>${esc(db.site.title)}</h2>${btn('go:settings','','PenLine','clear','编辑博客名称')}</div><p>${esc(db.site.subtitle||'给你的博客写一句介绍')}</p><div class="row">${previewBtn()}${btn('go:themes','更换主题','Palette','clear')}</div></div>`}
+ <div class="listbar"><div id="filter">${trash?'':Object.keys(labels).filter(k=>k!=='trash').map(k=>btn('filter:'+k,labels[k],'','tab '+(filter===k?'active':''))).join('')}</div><div class="tools">${btn('sort','', 'ArrowDownUp','clear',sort==='edited'?'按修改时间排序':'排序方式')}<i></i><div class="seg">${btn('layout:list','','List',layout==='list'?'active':'','列表视图')}${btn('layout:grid','','LayoutGrid',layout==='grid'?'active':'','网格视图')}</div></div></div>
+ <div id="results"></div></div>`);
+ $('#query').oninput=e=>{q=e.target.value;results()};results();
+}
+function results(){
+ const trash=page==='trash';
+ const rows=db.posts.filter(o=>(trash?o.status==='trash':o.status!=='trash'&&(filter==='all'||filter===o.status))&&(!q||[o.title,o.summary,o.category,...o.tags,readText(o.html)].join(' ').toLowerCase().includes(q.trim().toLowerCase()))).sort((a,b)=>sort==='edited'?b.updated.localeCompare(a.updated):sort==='date'?b.date.localeCompare(a.date):a.title.localeCompare(b.title,'zh-CN'));
+ html('#results',rows.length?`<div class="posts ${layout}">${rows.map(o=>`<article class="entry" data-do="${trash?'trash':'edit'}:${o.id}" tabindex="0" role="button"><div class="thumb">${o.cover?`<img src="${esc(o.cover)}" alt="">`:ic('FileText',24)}</div><div class="story"><h3>${esc(o.title||'未命名草稿')}</h3><p>${esc(o.summary||readText(o.html).slice(0,120)||'还没有正文')}</p></div><span class="badge ${o.status}">${labels[o.status]}</span><span class="date" title="${esc(fmt(o.updated))}">${esc(o.date.replace(/-/g,'.'))}</span>${btn((trash?'trash:':'more:')+o.id,'',trash?'ArchiveRestore':'Ellipsis','clear',trash?'恢复文章':'更多操作')}</article>`).join('')}</div>${rows.some(o=>o.status==='sample')?`<div class="note">${ic('Info',14)}示例仅供体验，不会发布。打开示例即可创建自己的副本。</div>`:''}`:empty(q?'没有找到相关文章':trash?'还没有删除的文章':filter==='ready'?'暂时没有可发布文章':'这里还是空的',q?'换个关键词试试。':filter==='ready'?'在编辑器右上角点击「设为可发布」。':'',trash||q?'':btn('new','写文章','Plus','primary')));
+}
+function popup(el,items){
+ const r=el.getBoundingClientRect();html('#popup',`<div class="menu">${items.map(([key,name,i,cls])=>btn(key,name,i,cls||'')).join('')}</div>`);
+ let m=$('.menu');m.style.left=Math.min(innerWidth-m.offsetWidth-14,Math.max(8,r.right-m.offsetWidth))+'px';m.style.top=(r.bottom+m.offsetHeight+12>innerHeight?r.top-m.offsetHeight-6:r.bottom+5)+'px';
+}
+function showMore(el,id){const o=pick(id);popup(el,[[`edit:${id}`,o.status==='sample'?'以此为模板':'编辑','PenLine'],[`preview:${id}`,'本地预览','Eye'],[`copy:${id}`,'另存为草稿','Copy'],[`markdown:${id}`,'导出 Markdown','FileDown'],[`trash:${id}`,'移到最近删除','Trash2','redtext']])}
+function newPost(o){const id=uid();return {...(o||{title:'',summary:'',html:'',tags:[],category:'',cover:''}),id,slug:'note-'+id.slice(0,8),date:today(),status:'draft',title:o?o.title:''}}
+
+const formats=[
+ ['undo','Undo2','撤销 ⌘Z'],['redo','Redo2','重做'],[],['h2','Heading2','大标题'],['h3','Heading3','小标题'],['bold','Bold','粗体 ⌘B'],['italic','Italic','斜体 ⌘I'],['strike','Strikethrough','删除线'],[],['bullet','List','项目列表'],['ordered','ListOrdered','有序列表'],['quote','Quote','引用'],['code','Code','代码块'],['rule','Minus','分割线'],[],['link','Link','添加链接 ⌘K'],['image','Picture','插入图片，选中图片后可编辑说明']];
+function editPost(post){
+ previousAI=null;current={...post};dirty=false;saveIssue='';version=0;
+ head('',`<small id="saved"></small>${btn('assist','AI 助手','Sparkles','aibtn')}${btn('save','','Save','clear','保存 ⌘S')}${btn('history','','History','clear','历史版本')}${btn('preview','预览','Eye')}<span id="readybutton"></span>${btn('editorMore','','Ellipsis','clear','更多操作')}`,btn('go:home','文章','ChevronLeft','clear')+'<i></i><span id="editorLabel"></span>');
+ html('#body',`<div class="editing"><section class="paper">
+ <div class="format">${formats.map(([a,i,t])=>a?btn('format:'+a,'',i,'clear',t):'<i></i>').join('')}<span class="spacer"></span>${btn('focus','','Maximize2','clear','专注模式')}${btn('panel','','PanelRight','clear','文章设置')}</div>
+ <div class="scroll"><div class="page"><input class="title" id="postTitle" placeholder="文章标题" aria-label="文章标题" maxlength="160" value="${esc(post.title)}"><div id="composer"></div></div></div>
+ <div class="editorfoot"><span id="count"></span><span class="spacer"></span>${btn('shareCard','分享卡片','ScreenShare','clear')}${btn('panel','文章设置','SlidersHorizontal','clear')}</div></section>
+ <aside id="panel"><div class="row"><h3>文章设置</h3><span class="spacer"></span>${btn('panel','','X','clear','收起设置')}</div>
+ <div class="field"><span>封面图</span><div id="postCover"></div></div><div id="coverDesc" class="${post.cover?'':'hide'}">${input('coverAlt','封面说明',post.coverAlt||'','向看不见图片的读者描述画面','','maxlength="240"')}</div>
+ ${area('summary','文章摘要',post.summary,'留空时自动摘取正文','maxlength="500" rows="3"')}
+ ${input('category','分类',post.category,'例如，生活','', 'maxlength="36"')}
+ ${input('tags','标签',post.tags.join('，'),'旅行，摄影','用逗号分开，最多 16 个')}
+ ${input('date','文章日期',post.date,'','仅控制显示和排序','type="date"')}
+ ${input('slug','文章网址',post.slug,'自动生成','只用英文、数字和短横线。发布后修改会改变链接。','maxlength="90" autocapitalize="off"')}
+ </aside></div>`);
+ renderCover();updateEditStatus();
+ editor=new Editor({element:$('#composer'),extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false,autolink:true,defaultProtocol:'https'}}),Image.configure({allowBase64:false}),Placeholder.configure({placeholder:'从这里开始写作…'})],content:post.html,
+  editorProps:{attributes:{lang:'zh-CN','aria-label':'正文',spellcheck:'false'},handlePaste(view,event){const f=Array.from(event.clipboardData?.files||[]).find(f=>f.type.startsWith('image/'));if(f){addFile(f).catch(error);return true}return false},
+   handleDrop(view,event,slice,moved){if(!moved&&event.dataTransfer?.files.length){addFile(event.dataTransfer.files[0]).catch(error);return true}return false},
+   transformPastedHTML(s){return s.replace(/<img\b[^>]*>/gi,'')}},
+  onUpdate:()=>{changed();countWords()},onTransaction:()=>queueMicrotask(formatActive)});
+ $$('.format button').forEach(b=>b.onmousedown=e=>e.preventDefault());
+ $$('.editing input,.editing textarea').forEach(el=>el.oninput=changed);
+ $('#slug').onblur=()=>{let v=val('slug').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');if(!v||db.posts.some(p=>p.id!==current.id&&p.slug===v&&p.status!=='trash')){v=current.slug;toast('网址为空、重复或格式不对，已保留原网址。',true)}$('#slug').value=v;changed()};
+ $('.scroll').onclick=e=>{if(e.target.matches('.scroll,.page,#composer'))editor.commands.focus('end')};
+ $('#composer').addEventListener('dblclick',e=>{if(e.target.matches('img')&&editor.isActive('image'))pictureAlt()});countWords();if(!post.title)$('#postTitle').focus();
+}
+function countWords(){if(!editor)return;const n=editor.getText().replace(/\s/g,'').length;html('#count',n+' 字　约 '+Math.max(1,Math.ceil(n/400))+' 分钟读完')}
+function renderCover(){$('#coverDesc')?.classList.toggle('hide',!current.cover);html('#postCover',current.cover?`<div class="cover"><img src="${esc(current.cover)}"><div>${btn('pick:cover','更换')}${btn('clearCover','','X','','移除封面')}</div></div>`:btn('pick:cover','选择封面','ImagePlus','placeholder'))}
+function formatActive(){
+ if(!editor||editor.isDestroyed)return;
+ const map={h2:['heading',{level:2}],h3:['heading',{level:3}],bold:['bold'],italic:['italic'],strike:['strike'],bullet:['bulletList'],ordered:['orderedList'],quote:['blockquote'],code:['codeBlock'],link:['link']};
+ for(const [key,v] of Object.entries(map))$('button[data-do="format:'+key+'"]')?.classList.toggle('chosen',editor.isActive(...v));
+}
+function format(kind){
+ if(kind==='image'){if(editor.isActive('image'))return pictureAlt();return choose('body')}
+ if(kind==='link'){
+  const href=editor.getAttributes('link').href||'';
+  show('插入链接',input('linkText','显示文字',editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to),'可留空')+input('linkURL','网址',href,'https://example.com'),(href?btn('unlink','移除链接','Unlink'):'')+btn('close','取消')+btn('applyLink','确定','','primary'));$('#linkURL').focus();return
+ }
+ const chain=editor.chain().focus();
+ const method={undo:'undo',redo:'redo',bold:'toggleBold',italic:'toggleItalic',strike:'toggleStrike',bullet:'toggleBulletList',ordered:'toggleOrderedList',quote:'toggleBlockquote',code:'toggleCodeBlock',rule:'setHorizontalRule'};
+ if(kind==='h2'||kind==='h3')chain.toggleHeading({level:parseInt(kind[1])}).run();else chain[method[kind]]().run();
+}
+function updateEditStatus(){
+ if(!current)return;
+ const ready=current.status==='ready';
+ html('#saved',esc(saveIssue|| (savePending?'保存中…':dirty?'等待保存':pick(current.id)?'已存到本机':'自动保存')));
+ html('#editorLabel',`<span class="badge ${current.status}">${labels[current.status]}</span>`);
+ html('#readybutton',btn('toggleReady',ready?'移回草稿':'设为可发布',ready?'RotateCcw':'Check',ready?'':'primary'));
+}
+function changed(){if(!current)return;dirty=true;version++;saveIssue='';clearTimeout(saveTimer);updateEditStatus();saveTimer=setTimeout(()=>savePost(false).catch(error),760)}
+function formPost(){
+ const slug=val('slug').toLowerCase().trim();
+ return {...current,title:val('postTitle').trim(),coverAlt:current.cover?val('coverAlt'):'',html:editor.getHTML(),slug:/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)&&!db.posts.some(p=>p.id!==current.id&&p.status!=='trash'&&p.slug===slug)?slug:current.slug,category:val('category'),tags:val('tags').split(/[,，、]/),summary:val('summary'),date:val('date')||current.date};
+}
+async function savePost(manual=false,ensure=false){
+ if(!current)return;
+ clearTimeout(saveTimer);
+ while(savePending)await savePending;
+ if(!dirty&&!manual&&!ensure)return;
+ if(!dirty&&pick(current.id)&&!manual)return;
+ const data=formPost(),v=version;
+ if(data.status==='ready'&&(!data.title||(!editor.getText().trim()&&!data.html.includes('<img')))){data.status=current.status='draft';toast('标题或正文为空，已转为草稿。',true)}
+ savePending=call('savePost',{post:data,manual,rev:db.rev}).then(res=>{
+  db=res;if(v===version){current={...pick(data.id)};dirty=false;saveIssue=''}sidebar();
+ }).catch(e=>{saveIssue='未保存';dirty=true;throw e}).finally(()=>{savePending=null;updateEditStatus()});
+ updateEditStatus();await savePending
+}
+async function toggleReady(){
+ await savePost(false,true);
+ if(current.status==='draft'&&(!val('postTitle').trim()||(!editor.getText().trim()&&!editor.getHTML().includes('<img'))))throw Error('写好标题和正文后，就可以设为可发布了。');
+ current.status=current.status==='ready'?'draft':'ready';dirty=true;version++;
+ await savePost(true);
+ if(current.status==='ready'){
+ show('已加入发布清单',`<p>《${esc(current.title)}》已保存在本机。你可以继续修改，准备好后到「发布与连接」发布整个网站。</p>`,btn('close','继续写作')+btn('go:publish','查看发布清单','CloudUpload','primary'));
+ }else toast('已移回本地草稿。线上网站不会立即改变。');
+}
+async function history(){
+ await savePost(false,true);versions=await call('history',{id:current.id});
+ show('历史版本',versions.length?versions.map((o,i)=>`<div class="hist"><div><b>${esc(o.title||'未命名')}</b><small>${fmt(o.updated)}</small><p>${esc(readText(o.html).slice(0,80))}</p></div>${btn('version:'+i,'恢复')}</div>`).join(''):empty('还没有旧版本','编辑时会定期保留历史。手动保存可创建还原点。','','History'))
+}
+async function preview(focus,production=false,style=null){
+ if(!style)await flush();let p=focus||current?.id;
+ if(current)await savePost(false,true);
+ const res=await busy('正在用 Astro 生成本地预览…',()=>call('preview',{focus:p,production,style}));
+ previewPath=res.path;
+ show(style?'试用 · '+themes[style.theme][0]:production?'发布版预览':'本地预览',`<div class="previewbar"><span>${btn('previewHome','网站首页','Globe','clear')}${res.path!=='/'?btn('previewPost','当前文章','FileText','clear'):''}</span><div class="seg">${btn('device:desktop','','Monitor','active','桌面预览')}${btn('device:phone','','Smartphone','','手机预览')}</div><small>${style?btn('useTheme:'+style.theme,'应用这个主题','Check','primary'):production?'仅含 '+res.count+' 篇可发布文章，未上线':'可能包含草稿和示例，未上线'}</small></div><div class="frame"><iframe title="本地预览" sandbox="allow-scripts" src="astrodesk://preview${res.path}?v=${Date.now()}"></iframe></div>`,'','preview');
+}
+async function mediaList(where){
+ library=await call('listMedia');
+ html(where,library.length?`<div class="library">${library.map((m,i)=>`<button class="asset" data-do="asset:${i}"><img loading="lazy" src="${m.src}" alt="素材 ${i+1}"><small>${m.src.includes('scene')?'内置插画':'本地图片'}　${size(m.bytes)}</small></button>`).join('')}</div>`:empty('添加第一张图片','导入后可用于封面、文章和头像。','','Picture'))
+}
+async function media(){head('素材库',btn('import','导入图片','Plus','primary'));html('#body',`<div class="content">${section('本地图片','导入后自动压缩并移除拍摄位置等元数据，原图保持不变。只有网站引用的图片会随站点发布。')}<div id="mediaList"></div></div>`);await mediaList('#mediaList')}
+async function choose(type){
+ mediaFor=type;show(type==='body'?'插入图片':type==='avatar'?'选择头像':'选择封面',`<div class="row">${btn('import','从 Mac 导入','ImagePlus','primary')}<span class="muted">或从下方选取</span></div><div id="pickList"></div>`,'','picker');
+ await mediaList('#pickList');
+}
+function useImage(src){
+ const target=mediaFor;close();
+ if(target==='cover'){current.cover=src;renderCover();changed()}
+ else if(target==='avatar'){avatar=src;renderAvatar();settingDirty=true}
+ else if(target==='body'){editor.chain().focus().setImage({src,alt:''}).run()}
+ else show('素材预览',`<img class="fullimg" src="${esc(src)}">`,btn('close','完成'),'picker');
+}
+async function importImages(){
+ const paths=await call('pickImages');if(!paths?.length)return;
+ const imported=await busy('正在为博客优化图片…',async()=>{const a=[];for(const path of paths)a.push(await call('importImage',{path}));return a});
+ if(mediaFor&&imported.length===1)useImage(imported[0]);else await mediaList(mediaFor?'#pickList':'#mediaList');
+ toast('已导入 '+imported.length+' 张图片')
+}
+async function addFile(f){
+ if(!f.type.startsWith('image/')||f.size>24000000)throw Error('请粘贴小于 24 MB 的图片。');
+ const active=current.id;
+ const src=await busy('正在插入图片…',async()=>{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(f)});return call('importImage',{data})});
+ if(current?.id===active)editor.chain().focus().setImage({src,alt:''}).run()
+}
+
+let avatar='',appearance={},ephemeral={gh:'',cf:''},publishedMessage={},cfURL='';
+const hint=(text,icon='Info')=>`<div class="hint">${ic(icon,17)}<span>${esc(text)}</span></div>`;
+function renderAvatar(){html('#avatar',`<div class="row profile">${avatar?`<img src="${esc(avatar)}">`:`<span class="bubble">${ic('Feather',21)}</span>`}${btn('pick:avatar',avatar?'更换头像':'添加头像','Picture')}${avatar?btn('noavatar','移除','','clear'):''}</div>`)}
+function settings(){
+ const s=db.site;avatar=s.avatar;
+ head('网站设置',btn('discard','还原修改','RotateCcw','clear')+previewBtn()+btn('save','保存设置','Check','primary'));
+ html('#body',`<div class="content narrow">${pane('网站名片',`<div id="avatar"></div>
+ <div class="two">${input('siteTitle','博客名称',s.title,'我的博客','','maxlength="70"')}${input('author','作者',s.author,'你的名字','','maxlength="60"')}</div>${input('subtitle','一句话介绍',s.subtitle,'写一句博客介绍','','maxlength="160"')}
+ ${area('about','关于我',s.about,'用几句话介绍一下自己。','maxlength="12000" rows="4"')}${input('email','公开联系邮箱（选填）',s.email,'hello@example.com','填写后会展示在「关于」页。','type="email"')}`,'Feather')}
+ ${pane('正式网址',input('url','网站地址',s.url,'https://blog.example.com','用于搜索引擎和 RSS 订阅，和实际域名绑定分开设置。')+btn('go:domain','前往绑定域名','Globe','link'),'Globe')}
+ ${settingActions()}</div>`);
+ renderAvatar();watchSettings()
+}
+function settingActions(){return `<div class="row muted">${ic('HardDrive',16)}设置自动保存在本机，下次发布后生效。</div>`}
+function watchSettings(){$$('#body input,#body textarea,#body select').forEach(e=>e.addEventListener('input',()=>{settingDirty=true}))}
+async function saveSettings(){
+ const site={...db.site};
+ if(page==='settings'){
+  if(!$('#email').validity.valid)throw Error('请填写正确的联系邮箱或留空。');
+  if(!val('siteTitle').trim())throw Error('请给博客起一个名字。');
+  Object.assign(site,{title:val('siteTitle'),author:val('author'),about:val('about'),subtitle:val('subtitle'),email:val('email'),url:val('url'),avatar});
+ }else if(page==='themes'&&$('#showTags')){Object.assign(site,appearance,{showTags:$('#showTags').checked,showDate:$('#showDate').checked})}else return;
+ db=await call('saveSite',{site,rev:db.rev});settingDirty=false;sidebar()
+}
+function oldThemes(){
+ appearance={theme:db.site.theme,accent:db.site.accent,font:db.site.font};
+ head('外观主题',previewBtn()+btn('save','保存外观','Check','primary'));
+ html('#body',`<div class="content">${section('选择博客主题','用同一批文章尝试不同的版式。切换主题会保留正文、封面和标签。')}
+ <div class="themegrid"></div>
+ ${pane('排版与配色',`<div class="two"><div class="field"><span>强调色</span><div id="swatches"></div></div>
+ <div class="field"><span>正文字体</span><div id="fonts" class="seg"></div></div></div>
+ ${check('showDate','显示文章日期',db.site.showDate)}${check('showTags','显示文章标签',db.site.showTags)}`,'Brush')}${settingActions()}</div>`);syncThemes();watchSettings();
+}
+function syncThemes(){
+ const t=appearance.theme;
+ html('.themegrid',Object.entries(themes).map(([key,[title,desc]])=>`<button data-do="theme:${key}" class="theme ${key===t?'selected':''}"><img src="art/${key}.webp"><div><h3>${title}${key===t?ic('CheckCircle2',19):''}</h3><p>${desc}</p></div></button>`).join(''));
+ html('#swatches',`<div class="row">${['','#6c58df','#3269b5','#138073','#ad5134','#af4871'].map(c=>`<button data-do="color:${c}" style="background:${c||themes[t][2]}" class="swatch ${appearance.accent===c?'selected':''}" title="${c||'主题默认色'}">${appearance.accent===c?ic('Check',14):''}</button>`).join('')}<input type="color" id="customColor" value="${appearance.accent||themes[t][2]}" aria-label="自选颜色" title="自选颜色"></div>`);
+ $('#customColor').onchange=e=>{appearance.accent=e.target.value;settingDirty=true;syncThemes()};
+ localCards();
+ html('#fonts',[['default','主题默认'],['serif','宋体'],['sans','黑体']].map(([s,t])=>btn('font:'+s,t,'',appearance.font===s?'active':'')).join(''))
+}
+const pagesURL={cf:'https://dash.cloudflare.com/profile/api-tokens',gh:'https://github.com/settings/personal-access-tokens/new',cfHelp:'https://developers.cloudflare.com/pages/configuration/custom-domains/',ghHelp:'https://docs.github.com/zh/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens',cfPanel:'https://dash.cloudflare.com/',ghPanel:'https://github.com/new',astro:'https://docs.astro.build/zh-cn/getting-started/'};
+const tabTitles={cf:'Cloudflare',gh:'GitHub',ssh:'服务器',domain:'自定义域名',log:'操作记录'};
+let repos=[];
+const ops={ghList:'获取仓库列表',ghTest:'测试连接',ghCreate:'创建私有仓库',ghPush:'同步到 GitHub',cfTest:'连接并获取项目',cfCreate:'创建项目',cfDeploy:'发布到 Cloudflare',cfDomain:'绑定域名',cfDNS:'添加 CNAME',cfCheck:'检查状态',sshTest:'测试连接',sshPush:'上传到服务器'};
+const service=()=>connTab==='domain'?'cf':connTab;
+const services=(a,icon,primary=false)=>btn('remote:'+a,ops[a],icon,primary?'primary':'');
+const divider=()=>'<div class="divider"></div>';
+function tokenControl(k){
+ return `<div class="token">${input('token',tabTitles[k]+' 访问令牌',ephemeral[k],tokens[k]?'已存入 Mac 钥匙串，留空使用':'在这里粘贴令牌','','type="password" autocomplete="off" spellcheck="false"')}
+ <div class="row wrap">${btn('web:'+k,'获取令牌','ArrowUpRight','link')}${btn('store','存入钥匙串','KeyRound','clear')}${tokens[k]?btn('forget','忘记令牌','','clear redtext'):''}</div></div>`;
+}
+function renderConnection(){
+ const k=service(),v=db.connections[k],t=connTab;
+ if(t==='log')return pane('远端操作记录',db.publishLog.length?db.publishLog.map(l=>`<div class="hist"><div><b>${esc(ops[l.action])} · ${esc(l.target)}</b><small>${fmt(l.time)}　${l.ids.length} 篇${l.pending?'　上线状态待确认':''}</small></div>${l.url?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink'):''}</div>`).join(''):empty('没有提交记录','本机完成的站点同步与发布提交会显示在这里。','','History'),'History');
+ const gh=t==='gh',cf=t==='cf',domain=t==='domain';
+ let fields='',links='',buttons='',desc='',title='',guide='';
+ if(cf||domain){
+  title=cf?'Cloudflare Pages':'绑定已有域名';
+  desc=cf?'适合首次上线。选择直接上传项目，星笺会生成网站并上传静态文件，无需 GitHub。':'先发布到 Cloudflare Pages，再将你已拥有的域名关联到这个项目。';
+  guide='令牌需要账户的 Cloudflare Pages 编辑权限。'+(domain?'自动添加 DNS 还需要区域读取和 DNS 编辑权限。':'填写令牌后点「连接并获取项目」，再选择已有项目或输入新项目名。');
+  fields=`<div class="two">${input('accountId','账户 ID',v.accountId,'仅一个账户时可自动查找') }${input('project','Pages 项目名',v.project,'例如 my-first-blog')}</div>`;
+  if(projects.length)fields+=label('选择已有项目',`<select id="chooseProject"><option value="">选择一个项目…</option>${projects.map(o=>`<option value="${esc(o.name)}">${esc(o.name)} · ${o.direct?'直接上传':'Git 集成'}</option>`).join('')}</select>`);
+  if(domain){
+   fields+=`<div class="two">${input('domain','自定义域名',v.domain,'blog.example.com')}${input('zoneId','区域 ID（选填）',v.zoneId,'可自动查找')}</div>`;
+   fields+=hint('先绑定域名，再添加解析。外部 DNS 请到域名服务商新增 CNAME，指向项目的实际 pages.dev 地址。根域名需先将区域托管至 Cloudflare。');
+   buttons=services('cfCheck','RefreshCw')+services('cfDomain','Link',true)+services('cfDNS','Plus');
+   links=btn('setDomain','设为网站正式地址','Globe','link')+btn('web:cfHelp','域名指南','ArrowUpRight','link');
+  }else{
+   buttons=services('cfTest','RefreshCw')+services('cfCreate','Plus')+services('cfDeploy','CloudUpload',true);
+   links=btn('tab:domain','绑定域名','Globe','link')+btn('web:cfPanel','打开控制台','ArrowUpRight','link')+(cfURL?btn('setDomain','使用 Pages 网址','Globe','link'):'');
+  }
+ }else if(gh){
+  title='GitHub 源码仓库';desc='同步可独立构建的 Astro 源码。支持空仓库和由星笺管理的仓库，采用本机向远端单向同步。';
+  guide='创建细粒度令牌，限定目标仓库，授予 Contents 读写。若需要新建仓库，还需创建仓库的权限。';
+  fields=`<div class="two">${input('owner','用户名或组织',v.owner,'默认使用登录账号')}${input('repo','仓库名称',v.repo,'my-blog')}</div>${input('branch','分支名称',v.branch,'默认分支','初次同步请使用空仓库，不要勾选添加 README。')}`;
+  if(repos.length)fields+=label('选择已有仓库',`<select id="chooseRepo"><option value="">按最近更新排序…</option>${repos.map((o,i)=>`<option value="${i}">${esc(o.owner+'/'+o.repo)} · ${o.private?'私有':'公开'}</option>`).join('')}</select>`);
+  fields+=services('ghList','FolderOpen');
+  buttons=services('ghTest','RefreshCw')+services('ghCreate','Plus')+services('ghPush','Upload',true);links=btn('web:ghHelp','令牌指南','ArrowUpRight','link')+btn('web:ghPanel','在 GitHub 创建仓库','ArrowUpRight','link');
+ }else{
+  title='SFTP 服务器';desc='将静态网页上传至你已配置好的网站根目录。支持 SSH 密钥或 Mac 上运行的 SSH 代理。';
+  guide='首次连接请向服务器提供商核实主机指纹。网站目录需已存在，且当前用户有写入权限。';
+  fields=`<div class="two">${input('host','主机名或 IP',v.host,'example.com')}${input('port','端口',v.port||22,'22')}${input('user','用户名',v.user,'blog')}${input('path','网站目录',v.path,'/var/www/blog')}</div>
+  ${input('fingerprint','主机 SHA256 指纹（已信任可留空）',v.fingerprint,'SHA256:…','请从主机服务商处独立核对。')}
+  <div class="filepick">${input('keyPath','SSH 私钥位置（可选）',v.keyPath,'默认使用已有密钥或 SSH 代理')}${btn('pickKey','选择','FolderOpen')}</div>`;
+  buttons=services('sshTest','RefreshCw')+services('sshPush','Upload',true);
+ }
+ const msg=publishedMessage[t];
+ return pane(title,`${hint(guide,'ShieldCheck')}${t!=='ssh'?tokenControl(k):''}${fields}<div class="row wrap links">${links}</div>${divider()}
+ <div class="row wrap actions">${buttons}</div>${msg?`<div class="result ${msg.error?'failed':''}">${esc(msg.message)}${msg.url?btn('visit:'+encodeURIComponent(msg.url),'打开','ExternalLink','link'):''}</div>`:''}`,gh?'Folder':cf?'Cloud':domain?'Globe':'Server',desc);
+}
+function checklist(){
+ const r=ready();return `<div class="checklist">${pane('本次发布清单',`<strong>${r.length} <small>篇可发布</small></strong><div class="cleanlist">${r.slice(0,8).map(o=>btn('edit:'+o.id,o.title,'Check','clear')).join('')}${r.length>8?'<small>还有 '+(r.length-8)+' 篇</small>':''}</div>
+ <p>${r.length?'只包含上方文章、站点公开资料与被引用的图片。':'在文章编辑器点「设为可发布」即可加入。'}草稿和示例不会上传。</p>
+ ${!db.site.url?hint('尚未设置正式网址，RSS 和站点地图暂不可用。','Globe'):`<small class="muted">${esc(db.site.url)}</small>`}
+ ${btn('audit','发布检查','ClipboardCheck','full')}${r.length?btn('production','预览发布版','Eye','full'):''}${btn('export','导出静态网站','Download','full')}${btn('go:settings','网站设置','Settings2','clear full')}`,'List')}
+ ${hint('只有点下对应操作才会连接远端。令牌可选存入钥匙串，其他连接参数保存在本机。','Lock')}</div>`
+}
+function publish(){
+ head('发布与连接',btn('wizard','连接指南','HelpCircle','clear')+previewBtn()+btn('save','保存配置','Save'));
+ html('#body',`<div class="content publishing"><div class="tabs">${Object.entries(tabTitles).map(([k,t])=>btn('tab:'+k,t,'','tab '+(connTab===k?'active':''))).join('')}</div><div class="publishgrid"><div id="account">${renderConnection()}</div>${checklist()}</div></div>`);
+ $$('#account select').forEach(enhancePicker);
+ $('#account').oninput=e=>{if(e.target.id==='token'){ephemeral[service()]=e.target.value;if(service()==='gh')repos=[];else{projects=[];cfURL=''}}else{connDirty=true;if(e.target.id==='project'||e.target.id==='accountId')cfURL=''}delete publishedMessage[connTab];$('#account .result')?.remove()};
+ if($('#chooseRepo'))$('#chooseRepo').onchange=e=>{const r=repos[e.target.value];if(r){for(const f of ['owner','repo','branch'])$('#'+f).value=r[f];connDirty=true;}};
+ if($('#chooseProject'))$('#chooseProject').onchange=e=>{if(e.target.value){$('#project').value=e.target.value;cfURL=projects.find(p=>p.name===e.target.value)?.domain||'';connDirty=true}};
+}
+async function saveConn(){
+ const k=service();if(k==='log')return;
+ const c=JSON.parse(JSON.stringify(db.connections));
+ for(const f in c[k])if($('#'+f))c[k][f]=val(f).trim();
+ if($('#token'))ephemeral[k]=val('token');
+ db=await call('saveConnections',{connections:c,rev:db.rev});connDirty=false
+}
+function uploadNote(){
+ return '本次包含 '+ready().length+' 篇文章、站点公开资料和引用图片。草稿、示例及未使用的素材不上传。'+(db.site.email?' 联系邮箱也将公开。':'')+'\n'+ready().map(o=>'• '+o.title).join('\n')
+}
+async function remote(action){
+ await saveConn();const k=service(),p={...db.connections[k]},t=connTab;
+ const sendSite=['ghPush','sshPush','cfDeploy'].includes(action);
+ if(k!=='ssh'&&!ephemeral[k]&&!tokens[k])throw Error('请先填写访问令牌，或从本机钥匙串中读取。');
+ if(sendSite&&!ready().length)throw Error('还没有可发布的文章。请先在编辑器右上角设置。');
+ const notes={
+  ghCreate:`将在 ${p.owner||'当前账号'} 创建私有空仓库 ${p.repo||'（未填）'}。不上传文章。`,
+  ghPush:`将提交到 ${p.owner||'当前账号'}/${p.repo} 的 ${p.branch||'默认'} 分支。公开仓库中的源码可被所有人看到。旧版托管文件将更新或从最新提交移除，历史保留。若已配置自动部署，也可能触发上线。`,
+  cfCreate:`将在账户 ${p.accountId} 中创建直接上传项目 ${p.project}，不上传文章。`,
+  cfDeploy:`将更新账户 ${p.accountId} 的 ${p.project} 正式站点。公开网页将替换上次版本，原有的其他文件也可能下线。`,
+  cfDomain:`将域名 ${p.domain} 绑定到 ${p.project}，可能启动证书验证，解析记录需另行确认。`,
+  cfDNS:`将为 ${p.domain} 新建指向 ${p.project} 实际 Pages 子域名的 CNAME。可能改变网站流量去向，已有记录不会覆盖。`,
+  sshPush:`将向 ${p.user}@${p.host}:${p.port} 的 ${p.path} 上传网页并覆盖同名文件。上传文件允许公开读取，旧文件不会自动清除，旧文章可能仍能访问。`
+ };
+ if(['cfCreate','cfDeploy','cfDomain','cfDNS'].includes(action)&&(!p.project||!p.accountId))throw Error('请先连接并获取项目，再输入或选取 Pages 项目名。');
+ if(['cfDomain','cfDNS','cfCheck'].includes(action)&&!p.domain)throw Error('请填写要绑定的域名。');
+ if(['ghCreate','ghPush'].includes(action)&&!p.repo)throw Error('请选择或填写仓库名称。');
+ if(sendSite){const review=await call('preflight');if(review.blocked)return auditView(review);const count=review.notes.filter(n=>n.level==='hint').length;if(count)notes[action]+='\n发布检查发现 '+count+' 项建议，可取消后查看「发布检查」。'}
+ if(notes[action]&&!await ask(ops[action]+'？',notes[action]+'\n服务商可能按你的账户套餐计量或收费，星笺无法预估费用。'+(sendSite?'\n\n'+uploadNote():''),'确认'+ops[action]))return;
+ try{
+  const result=await busy(ops[action]+'中…',()=>call(action,{...p,token:ephemeral[k]||'',confirmed:!!notes[action],rev:db.rev}));
+  if(result.db)db=result.db;
+  if(result.repos)repos=result.repos;if(result.projects)projects=result.projects;
+  const c=db.connections[k];
+  if(k==='gh'){if(result.owner)c.owner=result.owner;if(result.branch&&(!c.branch||action==='ghCreate'))c.branch=result.branch}
+  if(k==='cf'){
+   if(result.accountId)c.accountId=result.accountId;
+   if(result.project)c.project=result.project;
+   if(result.zoneId)c.zoneId=result.zoneId;
+   cfURL=result.domain?.endsWith('.pages.dev')?result.domain:projects.find(j=>j.name===c.project)?.domain||'';
+  }
+  if(!result.db)db=await call('saveConnections',{connections:db.connections,rev:db.rev});
+  publishedMessage[t]={message:result.message,url:result.url};publish();toast(result.message);
+ }catch(e){publishedMessage[t]={error:true,message:e.message};publish();error(e)}
+ $('#account .result')?.scrollIntoView({block:'nearest'})
+}
+
+async function directory(action,extra={}){
+ const dir=await call('pickFolder');if(!dir)return;
+ const path=await busy(action==='export'?'正在生成 Astro 源码与静态网页…':'正在保存到新文件…',()=>call(action,{...extra,dir}));
+ show('已保存到 Mac',`<p>${action==='export'?'astro 文件夹是完整源码，dist 文件夹可以直接部署到网站根目录。':'文件已保存在你选择的目录。'}</p><p class="path">${esc(path)}</p>`,btn('close','完成','','primary'));
+}
+function backups(){
+ head('备份与恢复',btn('openData','打开数据文件夹','FolderOpen'));
+ html('#body',`<div class="content narrow">
+ ${pane('整站备份',btn('backup','创建备份','Download','primary'),'Database','保存所有文章、最近删除、示例、图片和博客设置，方便换电脑或恢复。备份为未加密的 JSON，不含连接配置、令牌和历史版本。')}
+ ${pane('恢复整站',btn('restore','选择星笺备份','ArchiveRestore'),'RotateCcw','用备份替换本机文章和网站设置。恢复前自动保留当前备份，连接参数与发布记录将重置。')}
+ ${pane('导出网站',btn('export','导出源码和静态网页','FileArchive'),'FileArchive','生成独立 Astro 工程和可直接上线的 dist 文件夹。示例与草稿不导出。单篇文章可在文章列表的更多菜单中导出 Markdown。')}
+ ${hint('数据保存在 Mac 的「资源库 / Application Support / AstroDesk2」中。建议将备份另存到独立磁盘，妥善保管。','HardDrive')}</div>`)
+}
+function guide(){
+ head('新手指南',btn('new','写第一篇文章','Plus','primary'));
+ const parts=[['settings','先给博客起个名字','填写博客名称、作者和简介。没有域名也可以先写，正式网址日后再补。'],['themes','选一套你喜欢的主题','除了内置主题，在「在线主题库」里还可以从 Astro 官方目录查找、收藏、预览主题。切换主题只改变网站的样式，随时能换回来。'],['home','像使用文稿编辑器一样写作','点「写文章」后直接输入，选中文字再点粗体或标题。可以拖入照片或粘贴图片，不需要学习 Markdown。示例会以副本打开。'],['media','为文章添加图片','可在素材库多选导入照片。点编辑器中的图片按钮插入正文，或在右侧「文章设置」添加封面和摘要。'],['publish','预览并发布','「设为可发布」只将文章加入本机清单。打开「发布与连接」，推荐首次使用 Cloudflare 直接上传。测试连接、创建或选择项目，再确认发布。GitHub 是可选的源码同步，已有服务器可选择 SFTP。'],['domain','在自己的域名上打开','先从域名提供商获得域名，再绑定到 Pages。确认解析生效后将域名设为正式地址，再发布一次。'],['ai','按需连接 AI 服务','可选功能，默认关闭。设置兼容接口和模型，密钥可存入 Mac 钥匙串。编辑文章时先确认发送内容和可能的费用，再选择要采纳的建议。'],['backup','记得做备份','修改旧文后重新发布即可更新网站。本机数据可随时导出，建议在更换电脑前保存一份整站备份。']];
+ html('#body',`<div class="content narrow guide">${section('欢迎来到星笺','左上角可以切换站点或导入旧版博客。写作、内置主题和预览支持离线使用，在线目录和 AI 接口按需连接。')}
+ ${parts.map(([key,t,d],i)=>`<button class="step" data-do="go:${key}"><b>${i+1}</b><div><h3>${esc(t)}</h3><p>${esc(d)}</p></div>${ic('ChevronRight')}</button>`).join('')}
+ <p class="muted">⌘N 写文章　 ⌘S 保存　 ⌘P 预览　 ⌘F 搜索　 ⌘, 网站设置</p>
+ <div class="row">${btn('web:astro','Astro 官方文档','ExternalLink','link')}<span class="spacer"></span><small>星笺 2.0 RC　·　Astro 7.5.3</small></div></div>`)
+}
+async function flush(){
+ if(page==='edit'){await savePost(false);if(dirty)await savePost(false)}
+ if(settingDirty)await saveSettings();
+ if(connDirty)await saveConn();
+}
+window.flushBeforeClose=async()=>{try{if(preparing||confirmResolve)return false;await flush();return true}catch(e){error(e);return false}};
+async function go(k,post){
+ if(moving)return;moving=true;
+ try{
+  await flush();closePicker();close();html('#popup','');catalogSerial++;clearTimeout(gSearchTimer);if(editor){editor.destroy();editor=null}document.body.classList.remove('zen');current=null;dirty=false;
+  if(k!=='ai')aiReturn=null;
+  if(k==='domain'){k='publish';connTab='domain'}
+  if(k!==page){lastPage=page;q='';if(k==='home')filter='all'}
+  page=k;settingDirty=false;connDirty=false;sidebar();$('#body').scrollTop=0;
+  if(k==='edit'){editPost(post);return}
+  const fn={home,trash:home,media,themes:themePage,settings,publish,ai:aiPage,backup:backups,guide}[k];await fn()
+ }finally{moving=false}
+}
+async function action(a,el){
+ const i=a.indexOf(':'),key=i<0?a:a.slice(0,i),arg=i<0?'':a.slice(i+1);
+ if(preparing)return;
+ if(confirmResolve){if(key==='yes'||key==='no')respond(key==='yes');return}
+ switch(key){
+  case 'go':return go(arg);
+  case 'discard':if(settingDirty&&!await ask('还原修改？','放弃本页尚未保存的修改，恢复为上次保存的网站设置。','还原修改',true))return;settingDirty=false;return settings();
+  case 'wizard':return wizard();
+  case 'setup':await flush();close();connTab=arg;return go('publish');
+  case 'new':return go('edit',newPost());
+  case 'edit':case 'copy':{const o=pick(arg);if(!o)return;const copy=key==='copy'||o.status==='sample';const v=copy?newPost(o):o;if(key==='copy')v.title+='（副本）';await go('edit',v);if(copy){dirty=true;await savePost(true);toast('已另存为草稿，可以自由修改。')}return}
+  case 'filter':filter=arg;home();return;
+  case 'layout':layout=arg;home();return;
+  case 'sort':return popup(el,[['order:edited','最近修改',sort==='edited'?'Check':'Clock3'],['order:date','文章日期',sort==='date'?'Check':'History'],['order:title','标题顺序',sort==='title'?'Check':'Type']]);
+  case 'order':sort=arg;results();return;
+  case 'more':return showMore(el,arg);
+  case 'trash':{
+   const o=pick(arg),back=o.status==='trash';
+   if(!back&&!await ask('移到最近删除？','《'+(o.title||'未命名草稿')+'》将从本机文章列表和下次发布清单移除，可以随时恢复。当前线上内容不受影响。','移到最近删除',true))return;
+   db=await call('status',{id:arg,rev:db.rev});await go(back?'trash':'home');toast(back?'文章已恢复':'已移到最近删除');return}
+  case 'mode':setMode(arg);sidebar();return call('appearance',{mode});
+  case 'find':if(page!=='home'&&page!=='trash')await go('home');$('#query')?.focus();return;
+  case 'save':if(page==='edit')await savePost(true);else if(page==='ai')return saveAI();else if(page==='publish'){await saveConn();if(ephemeral[service()]){toast('连接配置已保存。令牌仅本次有效，点「存入钥匙串」可长期保留。');return}}else if(page==='settings'||page==='themes')await saveSettings();else return;toast('已保存到本机');return;
+  case 'toggleReady':return toggleReady();
+  case 'format':return format(arg);
+  case 'unlink':close();editor.chain().focus().extendMarkRange('link').unsetLink().run();return;
+  case 'applyLink':{
+   let link=val('linkURL').trim();if(!link)throw Error('请填写网址。');if(!/^(https?:\/\/|mailto:)/i.test(link))link='https://'+link;
+   try{new URL(link)}catch{throw Error('请检查网址是否正确。')}
+   const text=val('linkText').trim()||link;close();editor.chain().focus().extendMarkRange('link').insertContent({type:'text',text,marks:[{type:'link',attrs:{href:link}}]}).run();return}
+  case 'panel':if(document.body.classList.contains('zen')){document.body.classList.remove('zen');$('#panel').classList.remove('hide')}else $('#panel').classList.toggle('hide');return;
+  case 'focus':document.body.classList.toggle('zen');el.innerHTML=ic(document.body.classList.contains('zen')?'Minimize2':'Maximize2');return;
+  case 'editorMore':return popup(el,[['exportPost','导出 Markdown','Download'],['go:publish','发布与连接','CloudUpload'],['go:guide','新手指南','BookOpen']]);
+  case 'history':return history();
+  case 'version':{
+   if(!await ask('恢复这个版本？','当前版本会先存入历史。恢复的内容将存为草稿。','恢复版本'))return;
+   const o={...versions[Number(arg)],id:current.id,status:'draft',slug:current.slug};await go('edit',o);dirty=true;await savePost(true);toast('已恢复历史版本');return}
+  case 'pick':return choose(arg);
+  case 'clearCover':current.cover='';renderCover();changed();return;
+  case 'noavatar':avatar='';renderAvatar();settingDirty=true;return;
+  case 'asset':return useImage(library[Number(arg)].src);
+  case 'import':return importImages();
+  case 'preview':return preview(arg);case 'production':return preview('',true);
+  case 'previewHome':case 'previewPost':$('iframe').src='astrodesk://preview'+(key==='previewHome'?'/':previewPath)+'?v='+Date.now();return;
+  case 'device':$('.frame').classList.toggle('mobile',arg==='phone');$$('.previewbar .seg button').forEach(b=>b.classList.toggle('active',b===el));return;
+  case 'theme':appearance.theme=arg;appearance.accent='';settingDirty=true;syncThemes();return;
+  case 'color':case 'font':appearance[key==='font'?'font':'accent']=arg;settingDirty=true;syncThemes();return;
+  case 'tab':await flush();connTab=arg;publish();return;
+  case 'web':return call('openURL',{url:pagesURL[arg]});
+  case 'visit':return call('openURL',{url:decodeURIComponent(arg)});
+  case 'remote':return remote(arg);
+  case 'setDomain':{
+   await saveConn();const domain=connTab==='domain'?db.connections.cf.domain:projects.find(p=>p.name===db.connections.cf.project)?.domain||cfURL;
+   if(!domain)throw Error('请先填写并确认域名。');
+   if(!await ask('设为正式网址？','将把网站地址改为 https://'+domain+'，用于下次发布时生成站点地图和订阅链接。','设为正式网址'))return;
+   db=await call('saveSite',{site:{...db.site,url:domain},rev:db.rev});publish();toast('已保存网站地址，请重新发布网站。');return}
+  case 'store':{
+   const k=service();if(!val('token').trim())throw Error('请先粘贴访问令牌。');
+   if(!await ask('保存到 Mac 钥匙串？','将保存 '+tabTitles[k]+' 令牌，并替换星笺此前保存的同类令牌。','保存'))return;
+   await call('storeToken',{service:k,token:val('token').trim()});ephemeral[k]='';$('#token').value='';tokens=await call('tokens');await saveConn();publish();toast('已保存到钥匙串');return}
+  case 'forget':{
+   const k=service();if(!await ask('忘记已保存的令牌？','将从此 Mac 钥匙串移除星笺保存的 '+tabTitles[k]+' 令牌。远端令牌仍然有效。','移除',true))return;
+   await call('forgetToken',{service:k});tokens=await call('tokens');ephemeral[k]='';$('#token').value='';await saveConn();publish();return}
+  case 'pickKey':{const path=await call('pickKey');if(path){$('#keyPath').value=path;connDirty=true}return}
+  case 'openData':return call('openData');
+  case 'markdown':return directory('markdown',{id:arg});
+  case 'exportPost':await savePost(true);return directory('markdown',{id:current.id});
+  case 'backup':return directory('backup');
+  case 'restore':{
+   const file=await call('pickBackup');if(!file)return;
+   if(!await ask('恢复整站备份？','将用下列文件替换本机网站设置和全部文章，清空连接配置和发布记录，关闭 AI 服务。钥匙串中的密钥会保留。当前站点会先备份到数据文件夹的 backups 目录。线上内容不变。\n\n'+file,'恢复整站',true))return;
+   const r=await busy('正在验证并恢复备份…',()=>call('restore',{path:file,rev:db.rev}));db=r.db;clearAIState();ephemeral={gh:'',cf:''};publishedMessage={};projects=[];repos=[];cfURL='';await go('home');toast('恢复成功，原站点备份已保留。');return}
+  case 'export':await flush();if(!ready().length)throw Error('请先在编辑器中将文章设为可发布。');return directory('export');
+  case 'close':close();return;
+  default:return extraAction(key,arg,el)
+ }
+}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-do]');if(!e.target.closest('.menu')||el)html('#popup','');
+ if(el){e.preventDefault();action(el.dataset.do,el).catch(error)}
+ else if(e.target.id==='overlay')close()
+});
+document.addEventListener('mousedown',e=>{if(!e.target.closest('.menu'))html('#popup','');if(e.target.closest('.drag')&&!e.target.closest('button,input'))call('drag').catch(()=>{})});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!e.isComposing&&!preparing){
+  if(confirmResolve)respond(false);else if($('.menu'))html('#popup','');else if($('.modal'))close();else if(document.body.classList.contains('zen'))document.body.classList.remove('zen');else if(page==='edit')go('home').catch(error);
+ }
+ if(e.key==='Enter'&&!e.isComposing){if(e.target.matches('.entry'))e.target.click();else if(e.target.id==='postTitle'){e.preventDefault();editor.commands.focus('start')}else if(e.target.id==='linkURL')action('applyLink').catch(error)}
+ if(e.metaKey&&e.key==='k'&&editor&&!$('.modal')){e.preventDefault();format('link')}
+});
+window.addEventListener('menu',e=>{if(!$('.modal')&&!preparing)action(e.detail==='settings'?'go:settings':e.detail).catch(error)});
+async function start(){
+ 
+ db=await call('load');setMode(db.mode||'auto');await go('home');tokens=await call('tokens').catch(()=>({}));
+}
+const loaded=start();loaded.catch(e=>{html('#body',empty('暂时无法打开资料库',e.message,btn('openData','查看数据文件夹','FolderOpen')));error(e)})
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(mode==='auto')setMode('auto')});
+if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async()=>{
+ const report=[];const check=(x,t)=>{if(!x)throw Error(t);report.push(t)};
+ const shot=async name=>{$('#toast').className='';await wait(410);await call('capture',{name})};
+ try{
+ await loaded;setMode('light');sidebar();
+ check($('.banner')&&document.querySelectorAll('.entry').length===3,'initial articles');await shot('home');
+ for(const kind of ['wheat','bamboo']){
+    await action('mode:'+kind);check(document.body.dataset.theme===kind&&(await call('load')).mode===kind&&db.site.theme==='ink','local appearance independent of blog '+kind);
+    check($('#sidebar').scrollWidth<=$('#sidebar').clientWidth,'sidebar fits '+kind);
+    await shot(kind);
+ }
+ await action('mode:light');
+ $('#query').value='光与影';$('#query').dispatchEvent(new Event('input'));check(document.querySelectorAll('.entry').length===1,'filtering');$('#query').value='';$('#query').dispatchEvent(new Event('input'));
+ $('[data-do="filter:sample"]').click();check(filter==='sample','clicked filter');await action('filter:all');
+ await action('go:themes');await shot('themes');
+ check($$('.themegrid .theme').length===9,'nine themes');
+ for(const kind of ['wheat','bamboo']){
+   await action('tryTheme:'+kind);await wait(550);await shot('web-'+kind);close();
+   check(db.site.theme==='ink','site preview does not modify theme '+kind)
+ }
+ await action('lib:online');check(cachedRows.length>0,'gallery');await shot('catalog');
+ await action('favorite:astropaper');check(favorites.includes('astropaper'),'favorite added');
+ await action('lib:star');check(cachedRows.length===1,'favorite filter');await action('detail:astropaper');check($('.themeDetail'),'theme detail');close();
+ await action('tryTheme:astropaper');check(db.site.theme==='ink','try leaves settings unchanged');await shot('try');close();
+ await action('lib:mine');
+
+ await action('theme:lens');await action('save');$('#toast').className='';
+ await action('preview');await wait(650);await shot('preview');await action('device:phone',$('[data-do="device:phone"]'));await shot('mobile');close();
+ await action('go:settings');await shot('settings');$('#siteTitle').value='本机测试';$('#siteTitle').dispatchEvent(new Event('input'));await action('save');check(db.site.title==='本机测试','site saved');$('#siteTitle').value='我的博客';$('#siteTitle').dispatchEvent(new Event('input'));await action('save');await action('go:media');await shot('media');
+ await action('go:publish');await shot('connections');await action('wizard');check(!!$('.modal'),'guide sheet');close();
+ for(const t of ['gh','domain','ssh','log']){await action('tab:'+t);check(!!$('#account .pane'),'tab '+t)}
+ await action('go:ai');check($('#apiEnabled')&&!$('#apiEnabled').checked,'AI default off');await shot('ai');
+ const pickService=$('#providerName-trigger');
+ for(const kind of ['dark','light','wheat','bamboo']){
+   await action('mode:'+kind);
+   pickService.click();await wait(200);
+   const box=pickService.getBoundingClientRect(),urlBox=$('#providerBase').getBoundingClientRect(),list=$('#providerName-list').getBoundingClientRect();
+   const difference=Math.max(Math.abs(box.left-list.left),Math.abs(box.right-list.right),Math.abs(box.top-urlBox.top),Math.abs(box.height-urlBox.height),Math.abs(box.bottom+6-list.top));
+   check(difference<.6,'provider alignment '+kind+' '+difference+'px');
+   check($$('#providerName-list [role=option]').length===4,'provider choices '+kind);
+   await shot('select-'+kind);
+   const layer=$('#providerName-list');
+   check(layer&&getComputedStyle(layer).opacity==='1'&&layer.contains(document.elementFromPoint(list.left+30,list.top+16)),'visible menu '+kind);
+   pickService.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+   check(!$('#providerName-list'),'escape '+kind)
+ }
+ await action('mode:light');
+ $('#providerKey').value='temporary-test';
+ pickService.click();$$('#providerName-list [role=option]')[1].click();
+ check(!$('#providerName-list')&&val('providerBase')===servicesAI[1][1]&&!val('providerKey'),'select changes address without reusing credentials');
+ $('#providerBase').value='https://example.invalid/v1';$('#providerBase').dispatchEvent(new Event('input'));check(pickService.textContent==='自定义兼容接口','manual address updates displayed name');
+ const sampleBase='https://test.invalid/v1';await call('storeToken',{service:'ai',baseURL:sampleBase,token:'offline-sample'});await call('aiSave',{baseURL:sampleBase,model:'demo',enabled:false});await aiPage();check(!!$('#keyButtons [data-do=apiForget]'),'saved key recognized');check(!await call('aiHas',{baseURL:'https://other.invalid/v1'}),'API key scoped to address');await call('forgetToken',{service:'ai',baseURL:sampleBase});
+ $('#providerBase').value='http://127.0.0.1:8021/v1';$('#providerModel').value='Demo-Only';$('#apiEnabled').checked=true;await saveAI();$('#toast').className='';
+ await action('new');check(!!editor,'editor opened');
+ $('#postTitle').value='写在新一年的第一天';changed();await wait(1400);await flush();check(pick(current.id)?.title==='写在新一年的第一天','autosave');
+ editor.commands.setContent('<p>清晨推开窗，远处的山刚刚露出轮廓。今天，想把生活里这些细小的发现记下来。</p><h2>在湖边散步</h2><p>风很轻。沿着湖岸向前走，水面上有一条细长的光。</p>');
+ await action('pick:cover');useImage('/media/scene1.webp');await savePost(true);
+ await action('format:image');useImage('/media/scene1.webp');await savePost(true);await action('history');check(versions.length>0,'history');close();
+ const id=current.id;check(pick(id).html.includes('img'),'inline image');await shot('editor');await action('mode:bamboo');await shot('editor-bamboo');await action('mode:wheat');await shot('editor-wheat');await action('mode:light');
+ let photo;editor.state.doc.descendants((node,pos)=>{if(node.type.name==='image')photo=pos});editor.commands.setNodeSelection(photo);let rejected=false;try{await assist()}catch(e){rejected=e.message.includes('所选区域没有文字')}check(rejected&&!$('#aiExcerpt'),'image-only selection never falls back to full article');
+ editor.commands.setTextSelection({from:1,to:6});await assist();check(val('aiExcerpt')==='清晨推开窗','selection sends only specified text');close();editor.commands.setTextSelection(1);await action('assist');check($('#aiExcerpt')&&!$('#includeTitle').checked,'AI consent sheet');await shot('consent');close();
+ suggestions({model:'仅用于界面回归',summary:'清晨沿湖散步时，山的轮廓和水面上的微光，让我想把生活中细小的发现一一记下来。',category:'随笔',tags:['湖边','散步','日记'],title:'清晨，沿湖散步'});await shot('suggestions');await action('applyAI');check(val('summary').startsWith('清晨沿湖')&&val('postTitle')==='写在新一年的第一天','apply checked AI suggestions only');
+ await action('undoAI');check(!val('summary'),'undo AI suggestion');$('#toast').className='';
+ await action('shareCard');check($('.social'),'share card');close();
+
+ await action('toggleReady');check(pick(id).status==='ready','ready');close();await go('publish');await action('audit');check(!!$('.audit'),'preflight report');await shot('audit');close();await action('production');check(!!$('.preview'),'production preview');close();
+ await go('home');await action('edit:'+id);check(editor.getHTML().includes('在湖边'),'reopen');await action('preview');await wait(600);await shot('article');close();
+ await go('home');await action('layout:grid');setMode('dark');sidebar();await shot('dark');await action('mode:auto');
+ await action('go:backup');await action('go:guide');check(!!$('.step'),'guide');
+ await action('spaces');check(!!$('.spaces'),'site selector');await action('newSpace');$('#spaceTitle').value='新的独立站点';$('#spaceSample').checked=false;await action('createSpace');check(!db.posts.length&&db.site.title==='新的独立站点','isolated new workspace');check(!(await call('aiLoad')).enabled,'API preferences isolated');await action('spaces');$('#toast').className='';await shot('spaces');await action('space:main');check(db.posts.length===4,'return to initial workspace');await call('testDone',{ok:true,report})
+ }catch(e){await call('testDone',{ok:false,report,error:String(e),stack:String(e.stack).slice(0,1700)})}
+};
+
+function wizard(){
+ const t=connTab==='log'?'cf':connTab;
+ const data={
+  cf:['首次上线博客',['获取访问令牌','点击下方「获取令牌」打开 Cloudflare 官网。登录后创建自定义 API 令牌，选择 Account → Cloudflare Pages → Edit，仅授权你要使用的账户。'],['连接账户','复制令牌，粘贴回星笺。点「连接并获取项目」。只有一个可读取的账户时，星笺会尝试帮你填好账户 ID。'],['选择或创建项目','可以从列表选择直接上传项目，也可以填一个新的小写英文项目名，再点「创建项目」。无需先连接 GitHub。'],['检查并发布','将文章设为可发布，点「预览发布版」。确认后发布到 Cloudflare，首次获得 pages.dev 地址后设为正式网址并重新发布。']],
+  gh:['将源码同步到 GitHub',['准备仓库','建议先创建私有空仓库，保持 README、.gitignore 和许可证为空。星笺会拒绝接管已有其他内容的仓库。'],['创建访问令牌','创建细粒度令牌，选择目标仓库，将 Contents 设为读写。若需要直接在星笺新建仓库，令牌还需具备创建仓库权限。'],['选择仓库','粘贴令牌，点「获取仓库列表」，选择目标并测试连接。列表最多显示最近的 100 个，也可以手动填写。'],['同步代码','确认仓库可见性和分支后同步。只上传可发布内容和 Astro 源码。要保留所有草稿，请另存整站备份。']],
+  domain:['让域名指向博客',['准备一个域名','先完成 Pages 部署。建议用 blog.example.com 这样的空闲子域名。根域名需托管在 Cloudflare。'],['关联 Pages 项目','确认账户和项目，填入域名，点「绑定域名」。此步骤不会覆盖任何解析记录。'],['添加 DNS 解析','域名在 Cloudflare 时，可在星笺新建 CNAME。令牌需具备该区域的 Zone 读取和 DNS 编辑权限。其他服务商需前往其控制台设置。'],['检查状态','等待验证和证书生效，再点「检查状态」。激活后将域名设为网站正式地址，重新发布以更新订阅和站点地图。']],
+  ssh:['使用已有网站服务器',['向主机商确认信息','准备主机名、SFTP 端口、登录账号、网站根目录和 SSH 主机指纹。网站需已指向该目录。'],['选择密钥','选择已获得该服务器访问权限的 SSH 私钥，或使用已有 SSH 代理。私钥不会作为站点文件上传。'],['验证主机身份','首次连接时从主机商可信渠道复制主机 SHA256 指纹。点「测试连接」，提示不匹配时先核实主机信息。'],['上传网站','确认目标是单独的网站目录。同名文件将更新，其他旧文件不会自动删除。']]
+ };
+ const [title,...steps]=data[t];
+ show(title,`<div class="howto">${steps.map(([a,b],i)=>`<div><strong>${i+1}　${esc(a)}</strong><p>${esc(b)}</p></div>`).join('')}</div>`,(t==='gh'||t==='cf'?btn('web:'+t,'获取令牌','ExternalLink','link'):'')+btn('close','知道了','','primary'),'how')
+}
+
+// Starleaf 2. Site-local preferences and optional integrations.
+let catalogSerial=0,gSearchTimer,gtab='mine',favorites=[],cachedRows=[],catalogOnline=false,gDetail=null,gPreview=null,previousAI=null;
+let catalogQuery={q:'',page:1,price:'all',category:'blog'}, spaceInfo;
+const adapters=['astropaper','blog','fuwari','astronano'];
+const libraryTabs=()=>`<div class="tabs libTabs">${[['mine','我的主题','Palette'],['online','在线主题库','Globe2'],['star','我的收藏','Heart']].map(([id,t,i])=>btn('lib:'+id,t,i,'tab '+(gtab===id?'active':''))).join('')}</div>`;
+function themePage(){
+ gtab='mine';catalogSerial++;oldThemes();
+ const wrap=$('#body>.content');wrap.insertAdjacentHTML('afterbegin',libraryTabs());
+ $('.intro').remove();
+ $('.themegrid').insertAdjacentHTML('beforebegin',`<div class="row localtop"><span class="muted">${Object.keys(themes).length} 款可离线使用，选择后点「预览网站」查看自己的文章。</span><span class="spacer"></span>${db.previousStyle?btn('undoTheme','还原上次外观','RotateCcw','link'):''}</div>`);
+}
+function localCards(){
+ $$('.themegrid .theme').forEach(b=>{
+  const key=b.dataset.do.split(':')[1];if(!adapters.includes(key)||b.querySelector('.adaptorLabel'))return;
+  b.insertAdjacentHTML('beforeend',`<small class="adaptorLabel">星笺适配版</small>`)
+ })
+}
+function libraryHead(){
+ head('外观主题',btn('visit:'+encodeURIComponent('https://astro.build/themes/'),'Astro 官网','ArrowUpRight','clear')+btn('refreshCatalog','联网刷新','RefreshCw','primary'));
+ html('#body',`<div class="content gallery">${libraryTabs()}
+ <div class="filters"><div class="search">${ic('Search')}<input type="search" id="themeQuery" value="${esc(catalogQuery.q)}" placeholder="搜索主题、作者或标签" aria-label="搜索主题"></div>
+ <select id="gCat" aria-label="用途"><option value="blog">博客</option><option value="all">所有用途</option><option value="compatible">星笺已适配</option></select>
+ <select id="gPrice" aria-label="价格"><option value="all">所有价格</option><option value="free">免费</option><option value="paid">付费</option></select>
+ <span class="spacer"></span><div id="paginator"></div></div>
+ <div id="galleryStatus"></div><div id="galleryResults"></div><div id="bottomBar"></div></div>`);
+ $('#gCat').value=catalogQuery.category;$('#gPrice').value=catalogQuery.price;
+ $$('.filters select').forEach(enhancePicker);
+ $('#themeQuery').oninput=e=>{catalogQuery.q=e.target.value;catalogQuery.page=1;clearTimeout(gSearchTimer);gSearchTimer=setTimeout(()=>getThemes(false,false).catch(error),280)};
+ for(const [key,name] of [['gCat','category'],['gPrice','price']])$('#'+key).onchange=e=>{catalogQuery[name]=e.target.value;catalogQuery.page=1;getThemes(false,false).catch(error)};
+}
+function catalogArt(o,local=false){
+ if(!local&&o.cover)return `<img src="${esc(o.cover)}" alt="${esc(o.name)}" loading="lazy">`;
+ if(adapters.includes(o.id))return `<img src="art/${o.id}.webp" alt="星笺适配版">`;
+ const choice=[...o.id].reduce((s,x)=>s+x.charCodeAt(0),0)%6;
+ return `<div class="fallback style${choice}"><span>${esc(o.name.slice(0,32))}</span><small>封面未缓存</small></div>`
+}
+const heart=o=>btn('favorite:'+o.id,'','Heart','heart '+(favorites.includes(o.id)?'liked':''),favorites.includes(o.id)?'取消收藏':'收藏主题');
+function paintGrid(){
+ const rows=cachedRows;
+ html('#galleryResults',rows.length?`<div class="gallerygrid">${rows.map(o=>`<article class="gcard"><button class="poster" data-do="detail:${o.id}">${catalogArt(o)}</button>
+ <div class="meta"><div><b title="${esc(o.name)}">${esc(o.name)}</b><small>${esc(o.author)}</small></div>${heart(o)}</div>
+ <div class="gactions"><small class="${o.free?'free':'paid'}">${esc(o.price)}</small><span class="spacer"></span>${adapters.includes(o.id)?btn('tryTheme:'+o.id,'试用适配版','Eye','link'):btn('detail:'+o.id,'查看详情','ChevronRight','clear')}</div></article>`).join('')}</div>`:empty(gtab==='star'&&!favorites.length?'还没有收藏':'未找到匹配的主题','切换用途或价格筛选，也可以刷新 Astro 官方目录。',btn('lib:online','浏览在线主题','Globe'),'Heart'))
+}
+async function getThemes(refresh=false,fetchCovers=catalogOnline){
+ const serial=++catalogSerial;
+ const f={...catalogQuery,limit:12,refresh,covers:refresh||fetchCovers};
+ if(gtab==='star')f.ids=favorites;
+ if(f.category==='compatible'){f.category='all';f.ids=adapters.filter(x=>!f.ids||f.ids.includes(x))}
+ html('#galleryStatus',`<div class="gstatus">${ic('RefreshCw')}${refresh?'正在连接 Astro 官方目录并获取本页封面…':'正在读取主题…'}</div>`);
+ const r=await call('catalogList',f);
+ if(serial!==catalogSerial||page!=='themes'||gtab==='mine')return;
+ if(refresh)catalogOnline=r.source==='live';
+ cachedRows=r.items;catalogQuery.page=r.page;
+ const nav=`<div class="row pager">${btn('gpage:'+(r.page-1),'','ChevronLeft','clear','上一页',r.page===1?'disabled':'')}<small>${r.page} / ${r.pages}</small>${btn('gpage:'+(r.page+1),'','ChevronRight','clear','下一页',r.page===r.pages?'disabled':'')}</div>`;
+ html('#paginator',nav);
+ html('#bottomBar',r.pages>1?nav:'');
+ const source=r.source==='live'?'官网最新':r.source==='cache'?'本机缓存':'离线精选';
+ html('#galleryStatus',`<div class="gstatus"><span class="badge ${r.source==='live'?'ready':''}">${source}</span><b>${r.total.toLocaleString()} 款</b>${r.message?esc(r.message):r.source==='bundled'?'点「联网刷新」浏览 Astro 最新目录和封面。':'可试用带有星笺适配版的主题，其他项目可浏览和收藏。'}<span class="spacer"></span>${r.source==='bundled'?'':`<small>${fmt(r.updated)}</small>`}${r.source!=='bundled'&&r.items.some(x=>!x.cover)?btn('covers','加载封面','Picture','link'):''}</div>`);
+ paintGrid()
+}
+async function openCatalog(tab){
+ if(gtab==='mine'&&settingDirty)await saveSettings();
+ if(tab==='mine')return themePage();
+ favorites=await call('favoriteList');gtab=tab;catalogQuery={q:'',page:1,price:tab==='star'?'all':'free',category:tab==='star'?'all':'blog'};libraryHead();await getThemes()
+}
+async function detail(id,refresh=false){
+ const o=await busy(refresh?'正在获取官方主题详情…':'正在打开主题…',()=>call('catalogDetail',{id,refresh}));
+ gDetail=o;let paletteColors=[];
+ if(o.free&&o.cover)paletteColors=await call('palette',{cover:o.cover}).catch(()=>[]);
+ const out=(url,name)=>url?btn('visit:'+encodeURIComponent(url),name,'ArrowUpRight','link',new URL(url).hostname):'';
+ show(o.name,`<div class="dcover">${catalogArt(o)}</div><div class="row by"><span>${esc(o.author)}　·　${esc(o.price)}</span><span class="spacer"></span>${heart(o)}</div>
+ ${o.description?`<p class="gdesc">${esc(o.description)}</p>`:''}
+ ${o.message?hint(o.message):''}
+ <div class="row wrap gurls">${out(o.url,'官方详情')+out(o.preview,'作者演示')+out(o.repo,'源码')}</div>
+ ${adapters.includes(o.id)?hint('已适配。试用会用你的文章在本机构建，不改变当前网站。适配版保留星笺的编辑、归档与发布方式。','CheckCircle2'):hint('暂未适配该主题的文章结构。可以收藏或前往作者页面了解详情，星笺不会安装或运行第三方代码。','ShieldCheck')}
+ ${paletteColors.length?`<div class="row paint"><small>借用封面强调色</small>${paletteColors.map(c=>`<button data-do="palette:${c}" class="swatch" title="试用 ${c}" style="background:${c}"></button>`).join('')}</div>`:''}`,
+ btn('onlineDetail:'+id,'联网更新详情','RefreshCw')+(adapters.includes(id)?btn('tryTheme:'+id,'用我的文章试用','Eye','primary'):btn('close','完成','','primary')),'themeDetail')
+}
+function styleProps(){const {theme,accent,font,showDate,showTags}=db.site;return {theme,accent,font,showDate,showTags}}
+async function tryTheme(key,color=''){
+ if(!Object.hasOwn(themes,key))throw Error('没有可用的适配版本。');
+ gPreview={...styleProps(),theme:key,accent:color};
+ close();await preview('',false,gPreview)
+}
+async function useTheme(key){
+ if(!gPreview||gPreview.theme!==key)return;
+ const st=gPreview;
+ if(!await ask('应用到本机博客？',`「${db.site.title}」将使用 ${themes[key][0]}${st.accent?' 和新强调色':''}。可在「我的主题」还原上次外观。云端网站不会改变。`,'应用外观'))return;
+ db=await call('saveSite',{site:{...db.site,...st},rev:db.rev});close();gPreview=null;settingDirty=false;themePage();toast('已应用到本机。')
+}
+async function spacesDialog(){
+ await flush();spaceInfo=await call('workspaceList');
+ show('我的站点',`<p>每个站点独立保存文章、素材、主题、连接配置和钥匙串记录。</p><div class="spacelist">${spaceInfo.items.map(s=>`<button data-do="space:${s.id}" class="space ${s.id===spaceInfo.current?'selected':''}"><div class="roundIcon">${ic('Globe',20)}</div><span><b>${esc(s.title)}</b><small>${esc(s.url||'本机')} · ${s.posts} 篇文章 · ${esc(themes[s.theme]?.[0]||'')}</small></span>${ic(s.id===spaceInfo.current?'Check':'ChevronRight')}</button>`).join('')}</div>`,
+ (spaceInfo.legacy?btn('legacy','从星笺 1 导入','ArchiveRestore'):'')+btn('newSpace','新建站点','Plus','primary'),'spaces')
+}
+async function switchSpace(id){
+ if(spaceInfo?.current===id){close();return}
+ await flush();
+ await busy('正在切换独立资料库…',async()=>{
+  await call('switchSpace',{id});ephemeral={gh:'',cf:''};tokens={};clearAIState();catalogQuery={q:'',page:1,price:'all',category:'blog'};
+  projects=[];cfURL='';repos=[];publishedMessage={};connTab='cf';favorites=[];library=[];versions=[];gPreview=null;gDetail=null;catalogOnline=false;cachedRows=[];gtab='mine';catalogSerial++;
+  db=await call('load');tokens=await call('tokens').catch(()=>({}));setMode(db.mode||'auto');settingDirty=false;connDirty=false;dirty=false;filter='all';q='';
+  await go('home')
+ });
+ toast('已切换到 '+db.site.title)
+}
+async function createSpace(legacy=false){
+ const title=val('spaceTitle').trim();
+ if(!legacy&&!title)throw Error('先给新站点起个名字。');
+ if(legacy&&!await ask('从星笺 1 复制到新站点？','会复制旧版上次保存的文章、回收站、图片和网站设置。旧资料库保持原样，密钥、连接、历史版本与发布记录不迁移。','复制到新站点'))return;
+ const r=await busy('正在创建新站点…',()=>call(legacy?'workspaceImport':'workspaceCreate',{title,author:val('spaceAuthor'),sample:$('#spaceSample')?.checked,confirmed:legacy}));
+ await switchSpace(r.id)
+}
+async function auditView(r){
+ if(!r){await flush();r=await call('preflight')}
+ const text=r.blocked?'有项目需要先处理':r.notes.length?'可以发布，建议再检查一下':'发布检查通过';
+ show('发布检查',`<section class="auditSummary ${r.blocked?'warn':''}">${ic(r.blocked?'TriangleAlert':'CheckCircle2',29)}<div><h3>${text}</h3><small>${r.count} 篇文章　${r.assets} 张图片　${r.links} 条链接</small></div></section>
+ <div class="reviewList">${r.notes.map(n=>`<div class="review"><div>${ic(n.level==='block'?'TriangleAlert':'Info',16)}</div><span><b>${esc(n.issue)}</b>${n.title?' · '+esc(n.title):''}<small>${esc(n.detail)}</small></span>${btn(n.id?'edit:'+n.id:n.level==='block'?'go:home':'go:settings','去检查','ChevronRight','clear')}</div>`).join('')}</div>
+ <small>仅检查准备发布的内容和本地资源，不会联网访问正文链接或验证远端可用性。</small>`,btn('close','完成')+(r.blocked?'':btn('production','预览发布版','Eye','primary')),'audit')
+}
+function pictureAlt(){
+ const src=editor.getAttributes('image').src;
+ show('正文图片说明',`<img class="altImage" src="${esc(src)}">`+input('pictureAlt','描述图片',editor.getAttributes('image').alt||'','例如，夕阳下一只帆船经过湖面','供使用读屏软件的访客了解图片内容。','maxlength="240"'),btn('close','取消')+btn('applyAlt','保存说明','Check','primary'));$('#pictureAlt').focus()
+}
+function shareCard(){
+ const o=formPost();show('分享卡片预览',`<div class="social">${o.cover||db.site.avatar?`<img src="${esc(o.cover||db.site.avatar)}">`:''}<div><small>${esc(db.site.url||db.site.title)}</small><h3>${esc(o.title||'未命名文章')}</h3><p>${esc(o.summary||editor.getText().slice(0,96))}</p></div></div>${hint('根据博客元数据模拟，实际显示由分享平台决定。正式网址和封面图有助于生成完整的链接卡片。')}`,btn('close','完成','','primary'))
+}
+
+let apiConfig=null,apiTemp=null,aiSession=null,apiModels=[],aiSuggestion=null,aiReturn=null,aiStored=false;
+function clearAIState(){apiTemp=null;apiConfig=null;aiSession=null;previousAI=null;aiReturn=null;apiModels=[];aiSuggestion=null;aiStored=false}
+const servicesAI=[['DeepSeek','https://api.deepseek.com'],['通义百炼','https://dashscope.aliyuncs.com/compatible-mode/v1'],['OpenAI','https://api.openai.com/v1'],['自定义兼容接口','']];
+const pickDefault=base=>servicesAI.findIndex(x=>x[1]===base);
+const localAI=base=>{try{return ['localhost','127.0.0.1','[::1]'].includes(new URL(base).hostname)}catch{return false}};
+async function aiPage(){
+ apiConfig=await call('aiLoad');if(page!=='ai')return;
+ aiStored=apiConfig.baseURL?await call('aiHas',{baseURL:apiConfig.baseURL}).catch(()=>false):false;
+ const cfg=apiConfig;
+ head('AI 服务',(aiReturn?btn('returnEditor','返回文章','ChevronLeft','clear'):'')+btn('apiGuide','连接说明','HelpCircle','clear')+btn('save','保存设置','Check','primary'));
+ const index=cfg.baseURL?pickDefault(cfg.baseURL):0;
+ html('#body',`<div class="content narrow aipage">
+ <div class="ailead"><div class="gradicon">${ic('Sparkles',25)}</div><div><h2>写作助手</h2><p>提取摘要、整理分类与标签，也可以换个标题。</p></div><span class="spacer"></span>${check('apiEnabled','启用 API',cfg.enabled)}</div>
+ ${pane('连接服务',`<div class="two">${label('服务商',`<select id="providerName">${servicesAI.map(([n],i)=>`<option value="${i}" ${i===(index<0?3:index)?'selected':''}>${n}</option>`).join('')}</select>`)}
+ ${input('providerBase','API 基础地址',cfg.baseURL||servicesAI[0][1],'https://example.com/v1','','spellcheck="false" autocapitalize="off"')}
+ </div>
+ <div class="apiPassword">${input('providerKey','API 密钥','','仅本次会话有效','','type="password" autocomplete="off" spellcheck="false"')}<div id="keyButtons"></div></div>
+ <div class="row apiControls">${btn('apiTest','测试并获取模型','RefreshCw')}<small id="testStatus">查询模型列表不会发送文章。</small></div>
+ <div id="apiSelect"></div>${input('providerModel','模型 ID',cfg.model,'选择模型或粘贴服务商给出的模型 ID','填写支持 Chat Completions 的对话模型。无法列出模型时，可直接填写。','spellcheck="false" maxlength="200"')}
+ `,'Globe2')}
+ ${pane('发送之前',`<ul class="privacy"><li>默认关闭，不附带本地模型。启用后也只有你点击「AI 助手」并确认，才会提交文章。</li><li>可预览和缩减要发出的纯文本，最多 6,000 个字符。图片、其他文章、发布凭据不会随请求发送。</li><li>请求由你选择的服务商处理，可能产生费用。不会自动重试，也不会自动应用建议。</li></ul>`,'ShieldCheck')}
+
+ </div>`);
+ if(apiTemp?.baseURL===cfg.baseURL)$('#providerKey').value=apiTemp.token;
+ const changeURL=()=>{apiTemp=null;$('#providerKey').value='';$('#providerModel').value='';apiModels=[];aiStored=false;html('#apiSelect','');html('#testStatus','请确认服务地址后再填入对应密钥。');showKeys()};
+ const syncProvider=enhancePicker($('#providerName'));
+ $('#providerName').onchange=e=>{$('#providerBase').value=servicesAI[+e.target.value][1];changeURL();if(!val('providerBase'))$('#providerBase').focus();findKeys().catch(()=>{})};
+ $('#providerBase').oninput=()=>{changeURL();const n=pickDefault(val('providerBase').trim());$('#providerName').value=String(n<0?3:n);syncProvider()};
+ $('#providerBase').onblur=()=>findKeys().catch(()=>{});
+ $('#providerKey').oninput=()=>{apiTemp=null};
+ showKeys();
+}
+function showKeys(){
+ if(!$('#providerKey'))return;
+ $('#providerKey').placeholder=aiStored?'已存入本机钥匙串，留空使用':localAI(val('providerBase'))?'本机服务可留空':'在此粘贴，只在本次会话中使用';
+ html('#keyButtons',btn('apiStore','存入钥匙串','KeyRound','clear')+(aiStored?btn('apiForget','移除','','clear redtext'):''))
+}
+async function findKeys(){
+ const input=val('providerBase');if(!input.trim())return;
+ const {baseURL}=await call('aiValidate',{baseURL:input});
+ const stored=await call('aiHas',{baseURL}).catch(()=>false);
+ if(page==='ai'&&input===val('providerBase')){aiStored=stored;showKeys()}
+}
+async function aiFields(){
+ const {baseURL}=await call('aiValidate',{baseURL:val('providerBase')});
+ return {baseURL,model:val('providerModel').trim(),token:val('providerKey').trim()}
+}
+async function manageKey(remove){
+ const {baseURL,token}=await aiFields();if(!remove&&!token)throw Error('请先填入此地址对应的 API 密钥。');
+ if(!await ask(remove?'移除已保存的密钥？':'保存到 Mac 钥匙串？',`站点「${db.site.title}」\n${baseURL}\n\n${remove?'仅移除星笺为此站点和地址保存的密钥，服务商处仍然有效。':'只在这个站点和地址下使用。若已经保存过，会替换之前的密钥。'}`,remove?'移除密钥':'确认保存',remove))return;
+ await call(remove?'forgetToken':'storeToken',{service:'ai',baseURL,token});apiTemp=null;$('#providerKey').value='';await findKeys();toast(remove?'已移除钥匙串记录':'已保存密钥，请再保存服务设置。')
+}
+async function saveAI(){
+ const enabled=$('#apiEnabled').checked;
+ const v=!enabled&&!val('providerBase').trim()?{baseURL:'',model:'',token:''}:await aiFields();
+ if(enabled&&!v.token&&!localAI(v.baseURL)&&!await call('aiHas',{baseURL:v.baseURL}))throw Error('此服务还没有密钥，请先填写。');
+ apiConfig=await call('aiSave',{baseURL:v.baseURL,model:v.model,enabled});
+ apiTemp=enabled&&v.token?{baseURL:v.baseURL,token:v.token}:null;
+ if(!enabled)$('#providerKey').value='';
+ toast(!enabled?'AI 已关闭，未发送内容。':v.token?'服务已启用。密钥仅在本次会话中有效。':'已保存 AI 服务设置。')
+}
+async function modelList(){
+ const v=await aiFields();
+ if(!v.token&&!localAI(v.baseURL)&&!await call('aiHas',{baseURL:v.baseURL}))throw Error('请先填写 API 密钥。');
+ if(!await ask('获取可选模型？',`将向 ${v.baseURL}/models 发起一次查询。若设有密钥，将用于本次身份验证。不会发送文章或请求生成。服务商可能按其规则计量。`,'查询模型'))return;
+ try{
+  const res=await busy('正在读取服务商的模型列表…',()=>call('aiModels',{...v,confirmed:true}));
+  apiModels=res.models;html('#testStatus',esc(res.message));
+  html('#apiSelect',apiModels.length?label('可用模型',`<select id="selectedModel"><option value="">请从列表选择对话模型</option>${apiModels.map((m,i)=>`<option value="${i}">${esc(m)}</option>`).join('')}</select>`):'');
+  enhancePicker($('#selectedModel'));
+  if($('#selectedModel'))$('#selectedModel').onchange=e=>{if(e.target.value!=='')$('#providerModel').value=apiModels[Number(e.target.value)]}
+ }catch(e){html('#testStatus',esc(e.message));throw e}
+}
+function apiGuide(){
+ show('连接 AI 服务',`<div class="howto"><div><strong>1　准备自己的 API 密钥</strong><p>选择已开通的服务。密钥只填在密钥栏，不要写进网址、模型名称或正文。网页聊天会员与 API 额度可能分开计费。</p></div><div><strong>2　填写基础地址</strong><p>可用预设地址，也可按服务商说明修改地区或工作空间。填写到版本路径即可，不要添加 /chat/completions。只允许 HTTPS 或本机回环 HTTP 地址。</p></div><div><strong>3　选择模型并启用</strong><p>点「测试并获取模型」，或者手动填入对话模型 ID。打开「启用 API」，点「保存设置」。想在下次启动后继续使用，可以选择存入钥匙串。</p></div><div><strong>4　回到文章</strong><p>点「AI 助手」，核对发送范围和费用后生成。手动修改、勾选需要的字段再应用。不会改写正文。</p></div></div>`,btn('close','知道了','','primary'),'how')
+}
+async function assist(){
+ await savePost(false,true);
+ const cfg=await call('aiLoad');
+ if(!cfg.enabled||!cfg.baseURL||!cfg.model){
+  return show('启用写作助手',`<div class="aicenter">${ic('Sparkles',32)}<h2>连接自己的 AI 服务</h2><p>用你选择的 API 生成摘要、分类、标签和标题。默认关闭，开启后每次发送前都会请你核对。</p></div>`,btn('close','稍后')+btn('connectAI','去设置','Settings2','primary'))
+ }
+ const key=apiTemp?.baseURL===cfg.baseURL?apiTemp.token:'';
+ if(!key&&!localAI(cfg.baseURL)&&!await call('aiHas',{baseURL:cfg.baseURL})){
+  return show('请重新填写密钥','<p>该服务未保存长期密钥。填写后即可继续，正文已存到本机。</p>',btn('close','取消')+btn('connectAI','去设置','KeyRound','primary'))
+ }
+ const selection=editor.state.selection,selected=editor.state.doc.textBetween(selection.from,selection.to,'\n').trim();
+ if(!selection.empty&&!selected)throw Error('所选区域没有文字。请重新选择一段正文，或取消选择后再试。');
+ const full=selected||editor.getText({blockSeparator:'\n'}).trim();if(!full)throw Error('先写一点正文，再生成建议。');
+ const chars=Array.from(full),excerpt=chars.slice(0,6000).join('');
+ const cats=[...new Set(posts().filter(p=>p.status!=='sample'&&p.category).map(p=>p.category))].slice(0,25);
+ aiSession={cfg,postID:current.id,version,cats};
+ const labelText=selected?'当前选中文字':'正文纯文本';
+ show('核对本次 AI 请求',`<div class="dest"><div class="gradicon">${ic('Sparkles',20)}</div><div><b>${esc(cfg.model)}</b><small>${esc(cfg.baseURL)}/chat/completions</small></div></div>
+ ${area('aiExcerpt',labelText+' · 可编辑发送范围',excerpt,'输入本次要发送的内容','rows="6"')}
+ <div class="row"><small id="charCount"></small><span class="spacer"></span>${chars.length>6000?'<small class="redtext">长文仅选取前 6,000 个字符</small>':''}</div>
+ ${val('postTitle').trim()?check('includeTitle','附带标题「'+val('postTitle').trim().slice(0,160)+'」',false):''}
+ ${cats.length?check('includeCats','附带已有分类名，让建议更统一',false):''}
+ <small id="catNames"></small>${hint('发送以上文字和标题、摘要、分类、标签生成要求。服务商可能留存内容并按量计费，最多请求 2,048 个输出 token。请先移除隐私信息。','ShieldCheck')}`,btn('close','取消')+btn('requestAI','确认发送并生成','Send','primary'),'aiModal');
+ const count=()=>html('#charCount',Array.from(val('aiExcerpt').trim()).length.toLocaleString()+' / 6,000 个字符');
+ $('#aiExcerpt').oninput=count;count();
+ if($('#includeCats'))$('#includeCats').onchange=e=>html('#catNames',e.target.checked?esc(cats.join('、')):'')
+}
+async function sendAI(){
+ const a=aiSession;if(!a||!current||current.id!==a.postID||version!==a.version)throw Error('文章有变化，请重新打开 AI 助手。');
+ const text=val('aiExcerpt').trim();if(!text||Array.from(text).length>6000)throw Error('请将本次正文控制在 1 至 6,000 个字符。');
+ const payload={baseURL:a.cfg.baseURL,model:a.cfg.model,confirmed:true,text,title:$('#includeTitle')?.checked?val('postTitle').trim().slice(0,160):'',categories:$('#includeCats')?.checked?a.cats:[],token:apiTemp?.baseURL===a.cfg.baseURL?apiTemp.token:''};
+ close();aiSession=null;
+ const output=await busy('正在等待所选 AI 服务生成建议…',()=>call('aiGenerate',payload));
+ if(current?.id!==a.postID||version!==a.version)throw Error('文章已变化，建议未应用。');
+ suggestions(output)
+}
+const aiNames={summary:'文章摘要',category:'分类',tags:'标签',postTitle:'文章标题'};
+function suggestions(out){
+ aiSuggestion={id:current.id,version};
+ const values={summary:out.summary,category:out.category,tags:out.tags.join('，'),postTitle:out.title};
+ show('AI 建议',`<p class="muted">${esc(out.model)}　·　请核实内容后勾选采用，已有内容默认保留。</p>
+ ${Object.entries(values).map(([k,v])=>`<div class="proposal"><label><input type="checkbox" id="take-${k}" ${val(k).trim()?'':'checked'}>${aiNames[k]}</label>
+ ${val(k).trim()?`<small>当前　${esc(val(k).trim())}</small>`:''}
+ ${k==='summary'?`<textarea rows="3" maxlength="500" id="out-${k}">${esc(v)}</textarea>`:`<input value="${esc(v)}" maxlength="${k==='category'?36:k==='postTitle'?160:500}" id="out-${k}">`}</div>`).join('')}`,btn('close','放弃')+btn('assist','重新选择内容','RefreshCw')+btn('applyAI','应用所选','Check','primary'),'aiModal')
+}
+async function applyAI(){
+ if(!aiSuggestion||aiSuggestion.id!==current.id||aiSuggestion.version!==version)throw Error('文章已改变，请重新核对。');
+ const selected=Object.keys(aiNames).filter(k=>$('#take-'+k).checked&&val('out-'+k).trim());
+ if(!selected.length)throw Error('请先勾选要应用的项目。');
+ const before={},after={};
+ for(const k of selected){before[k]=val(k);after[k]=val('out-'+k).trim()}
+ const overwrite=selected.filter(k=>before[k].trim()&&before[k]!==after[k]);
+ if(overwrite.length&&!await ask('替换所选字段？','会更新已有的'+overwrite.map(k=>aiNames[k]).join('、')+'，正文保持不变。可在编辑器底部撤销。','替换所选'))return;
+ for(const k of selected)$('#'+k).value=after[k];
+ close();changed();await savePost(true);previousAI={id:current.id,before,after};
+ $('.aiUndo')?.remove();$('.editorfoot').insertAdjacentHTML('afterbegin',btn('undoAI','撤销 AI 建议','Undo2','link aiUndo'));toast('已保存所选建议，正文保持原样。')
+}
+async function undoAI(){
+ if(previousAI?.id!==current.id)return;
+ if(Object.keys(previousAI.after).some(k=>val(k)!==previousAI.after[k])&&!await ask('还原应用前的文字？','应用建议后你又修改了这些字段。撤销会同时还原之后的修改。','确认还原'))return;
+ for(const [k,v] of Object.entries(previousAI.before))$('#'+k).value=v;
+ previousAI=null;$('.aiUndo')?.remove();changed();await savePost(true);toast('已撤销上次 AI 建议。')
+}
+async function extraAction(k,a,el){
+ switch(k){
+  case 'spaces':return spacesDialog();
+  case 'space':return switchSpace(a);
+  case 'newSpace':show('新建独立站点',input('spaceTitle','博客名称','','给新站点起个名字','','maxlength="70"')+input('spaceAuthor','作者',db.site.author,'作者昵称','','maxlength="60"')+check('spaceSample','加入三篇示例，方便试用主题',true),btn('spaces','返回')+btn('createSpace','创建并切换','Plus','primary'));$('#spaceTitle').focus();return;
+  case 'createSpace':return createSpace();
+  case 'legacy':return createSpace(true);
+  case 'audit':return auditView();
+  case 'shareCard':return shareCard();
+  case 'applyAlt':{const alt=val('pictureAlt').trim();close();editor.chain().focus().updateAttributes('image',{alt}).run();return}
+  case 'lib':return openCatalog(a);
+  case 'gpage':catalogQuery.page=Number(a);$('#body').scrollTop=0;return getThemes();
+  case 'refreshCatalog':catalogQuery.page=1;return busy('正在从 Astro 获取主题和封面…',()=>getThemes(true,true));
+  case 'covers':return getThemes(false,true);
+  case 'favorite':favorites=await call('favoriteSet',{id:a,on:!favorites.includes(a)});if(gtab==='star')await getThemes(false,false);else paintGrid();if($('.by .heart'))$('.by .heart').outerHTML=heart(gDetail);return;
+  case 'detail':return detail(a);
+  case 'onlineDetail':return detail(a,true);
+  case 'palette':return tryTheme(db.site.theme,a);
+  case 'tryTheme':return tryTheme(a);
+  case 'useTheme':return useTheme(a);
+  case 'undoTheme':if(!db.previousStyle)return;if(!await ask('还原上次保存的外观？','将恢复之前的主题、配色、字体和日期标签显示选项。','还原'))return;db=await call('saveSite',{site:{...db.site,...db.previousStyle},rev:db.rev});settingDirty=false;themePage();return;
+  case 'aiSettings':return go('ai');
+  case 'apiGuide':return apiGuide();
+  case 'apiTest':return modelList();
+  case 'apiStore':return manageKey(false);
+  case 'apiForget':return manageKey(true);
+  case 'connectAI':aiReturn=current.id;return go('ai');
+  case 'returnEditor':{const post=pick(aiReturn);return post&&post.status!=='trash'?go('edit',post):go('home')}
+  case 'assist':return assist();
+  case 'requestAI':return sendAI();
+  case 'applyAI':return applyAI();
+  case 'undoAI':return undoAI()
+ }
+}

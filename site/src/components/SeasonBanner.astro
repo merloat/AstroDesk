@@ -1,0 +1,11 @@
+---
+import { site, theme } from '../lib.js';
+---
+<section class="seasons-cover">
+  <img class="landscape" src={'/'+theme+'-banner.svg'} alt="" fetchpriority="high" />
+  <div class="seasons-title">
+    <a href="/about/" class="byline">{site.author === '作者' ? '关于作者' : site.author}</a>
+    <h1>{site.title}</h1>
+    {site.subtitle && <p class="subtitle">{site.subtitle}</p>}
+  </div>
+</section>

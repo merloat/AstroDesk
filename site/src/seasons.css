@@ -1,0 +1,115 @@
+/* 麦穗 · 青竹  |  Native themes. All typefaces and illustrations stay local. */
+.wheat {
+  --paper:#fbf3df; --text:#502e19; --secondary:#6b452d; --muted:#81593b; --line:#dec9a4;
+  --width:1080px; --radius:3px; --sky:#fcf3dc;
+}
+.bamboo {
+  --paper:#edf5ec; --text:#153d33; --secondary:#365b4c; --muted:#4e6b5d; --line:#cbdece;
+  --width:1000px; --radius:16px; --sky:#e5f2e6;
+}
+:is(.wheat,.bamboo) .mast { padding-block:22px; border:0; }
+:is(.wheat,.bamboo) .mast nav { font-weight:500; }
+:is(.wheat,.bamboo) .mast nav a { letter-spacing:.08em; }
+.bamboo .mast nav { gap:12px; }
+.bamboo .mast nav a { padding:6px 15px; border-radius:24px; }
+.bamboo .mast nav [aria-current] { background:color-mix(in srgb,var(--swatch) 11%,transparent); }
+.bamboo .mast nav [aria-current]::after { display:none; }
+.seasons-cover {
+  position:relative; isolation:isolate; overflow:hidden; background:var(--sky);
+  border-radius:var(--radius); display:flex; align-items:center; min-height:clamp(210px,21vw,254px);
+}
+.seasons-cover .landscape {
+  position:absolute; z-index:-2; inset:0; width:100%; height:100%; object-fit:cover; object-position:72% center;
+}
+.seasons-cover::before {
+  content:""; position:absolute; z-index:-1; inset:0;
+  background:linear-gradient(90deg,var(--sky),color-mix(in srgb,var(--sky) 90%,transparent) 26%,transparent 58%);
+}
+.seasons-title { padding:34px 0 34px 5%; max-width:54%; }
+.seasons-title .byline {
+  display:inline-flex; align-items:center; gap:11px; color:var(--accent); font:600 14px/1.4 var(--face);
+  letter-spacing:.07em;
+}
+.seasons-title .byline::before { content:""; width:25px; height:1px; background:currentColor; }
+.seasons-title .byline:hover { text-decoration:underline; text-underline-offset:.25em; }
+.seasons-title h1 { font-size:clamp(36px,4.3vw,49px); line-height:1.3; padding-block:8px; }
+.seasons-title .subtitle { max-width:24em; line-height:1.72; }
+:is(.wheat,.bamboo) .section-head { padding:0; margin:36px 0 24px; border:0; gap:20px; }
+:is(.wheat,.bamboo) .section-head h2 { font-size:22px; letter-spacing:.08em; }
+:is(.wheat,.bamboo) .section-head::before { content:''; flex:1; border-top:1px solid var(--line); order:1; }
+:is(.wheat,.bamboo) .section-head .more { order:2; }
+:is(.wheat,.bamboo) .entry-link .media { position:relative; }
+:is(.wheat,.bamboo) .media :is(img,svg) { position:absolute; inset:0; }
+:is(.wheat,.bamboo) .entry h3 { margin:10px 0 6px; }
+:is(.wheat,.bamboo) .entry .chips { margin-top:12px; }
+:is(.wheat,.bamboo) .page { padding-top:clamp(32px,4.6vw,58px); border-top:1px solid var(--line); }
+:is(.wheat,.bamboo) .page .prose { font-size:clamp(17px,1.8vw,19px); }
+:is(.wheat,.bamboo) .prose blockquote {
+  padding:.8em 1.2em; background:color-mix(in srgb,var(--swatch) 5%,transparent);
+}
+:is(.wheat,.bamboo) .page .hero-image { width:auto; max-width:min(100%,830px); }
+:is(.wheat,.bamboo) .page h1 { text-wrap:balance; }
+
+/* Framed landscape and three-column printed notes */
+.wheat .seasons-cover { box-shadow:inset 0 0 0 1px #b0804052; }
+.wheat .seasons-cover::after {
+  content:""; position:absolute; pointer-events:none; inset:7px; border:1px solid #b080404f;
+}
+.wheat .section-head::before { height:4px; border-bottom:1px solid var(--line); }
+.wheat .collection { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:44px 28px; }
+.wheat .entry-link { display:block; padding:0; }
+.wheat .entry-link .media {
+  aspect-ratio:1.65; width:100%; margin-bottom:21px;
+  box-shadow:0 1px 2px #472b1317;
+}
+.wheat .entry h3 { font-size:clamp(20px,2vw,23px); }
+.wheat .collection .category { font-weight:600; }
+.wheat .entry .chips { color:var(--accent); }
+.wheat .record { border-bottom-style:dashed; }
+
+/* Rounded botanical reading list */
+.bamboo .seasons-title h1 { letter-spacing:.025em; }
+.bamboo .entry { border-bottom:1px solid var(--line); }
+.bamboo .entry-link { padding:26px 0; gap:clamp(24px,3.25vw,43px); }
+.bamboo .entry:first-child .entry-link { padding-top:0; }
+.bamboo .entry-link .media { order:0; width:26%; aspect-ratio:1.52; }
+.bamboo .category {
+  display:inline-flex; padding:2px 10px; border-radius:20px;
+  background:color-mix(in srgb,var(--swatch) 9%,transparent);
+}
+.bamboo .entry-link::after {
+  content:''; height:11px; width:11px; flex:none; margin-right:12px; transform:rotate(45deg);
+  border-right:1.5px solid currentColor; border-top:1.5px solid currentColor; color:var(--accent);
+}
+.bamboo .prose blockquote { border-radius:0 14px 14px 0; }
+@media (max-width:900px) {
+  .wheat .collection { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .seasons-cover .landscape { object-position:64% center; }
+  .seasons-cover::before { background:linear-gradient(90deg,var(--sky) 12%,color-mix(in srgb,var(--sky) 88%,transparent) 40%,transparent 74%); }
+}
+@media (max-width:680px) {
+  :is(.wheat,.bamboo) .mast { padding-block:16px; }
+  .bamboo .mast nav { gap:5px; }
+  .bamboo .mast nav a { padding:6px 8px; }
+  .seasons-cover { min-height:0; display:block; padding-bottom:115px; }
+  .seasons-cover .landscape { width:100%; height:144px; inset:auto 0 0; object-position:right center; }
+  .seasons-cover::before { inset:auto 0 0; height:145px; background:linear-gradient(180deg,var(--sky) 14%,transparent 58%); }
+  .seasons-title { padding:22px 23px 0; max-width:none; }
+  .seasons-title h1 { font-size:clamp(26px,7.3vw,34px); padding-block:6px 4px; }
+  .seasons-title .subtitle { font-size:15px; }
+  :is(.wheat,.bamboo) .section-head { margin:27px 0 18px; gap:12px; }
+  :is(.wheat,.bamboo) .section-head h2 { font-size:19px; }
+  .wheat .collection { grid-template-columns:1fr; gap:32px; }
+  .wheat .entry-link .media { margin-bottom:16px; aspect-ratio:1.84; }
+  .bamboo .entry-link { gap:18px; padding-block:22px; }
+  .bamboo .entry-link .media { width:29%; aspect-ratio:1; border-radius:11px; }
+  .bamboo .entry-link::after { display:none; }
+  .bamboo .entry h3 { font-size:20px; text-wrap:balance; }
+  .bamboo .excerpt { font-size:15px; }
+  .bamboo .category { padding:0; background:none; }
+}
+@media (max-width:380px) {
+  .bamboo .mast nav { gap:0; }
+  .bamboo .entry-link { flex-direction:column; align-items:stretch; }
+  .bamboo .entry-link .media { width:100%; aspect-ratio:2.3; }
+}

@@ -1,0 +1,67 @@
+---
+import Shell from '../components/Shell.astro';
+import { dateLabel, href, posts, site } from '../lib.js';
+const tags = site.showTags ? [...new Set(posts.flatMap(p => p.tags))] : [];
+const byYear = new Map();
+for (const post of posts) {
+  const year = site.showDate ? post.date.slice(0,4) : '';
+  if (!byYear.has(year)) byYear.set(year,[]);
+  byYear.get(year).push(post);
+}
+---
+<Shell title="文章归档" active="/archive/" path="/archive/">
+  <section class="page narrow archive">
+    <p class="eyebrow" aria-live="polite" id="total">共 {posts.length} 篇</p>
+    <h1>文章归档</h1>
+    <div id="filters" hidden>
+      <label class="search">
+        <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input type="search" id="search" aria-label="搜索全部文章" placeholder="搜索标题、分类或正文…" autocomplete="off" />
+      </label>
+      {tags.length > 0 && <div class="taglist" aria-label="按标签筛选">
+        <button type="button" data-tag="" aria-pressed="true">全部</button>
+        {tags.map(tag => <button type="button" data-tag={tag} aria-pressed="false">#{tag}</button>)}
+      </div>}
+    </div>
+    {Array.from(byYear.entries()).map(([year, list]) =>
+      <section class="year">
+        {year && <h2>{year}</h2>}
+        {list.map(post =>
+          <a class="record" href={href(post)}
+              data-search={[post.title, post.category, site.showTags ? post.tags.join(' ') : '', post.summary, post.body].join(' ').toLowerCase()}
+              data-tags={JSON.stringify(site.showTags ? post.tags : [])}>
+            {site.showDate && post.date && <time datetime={post.date}>{dateLabel(post.date).slice(5)}</time>}
+            <span>{post.title}</span>
+            {post.category && <small>{post.category}</small>}
+          </a>)}
+      </section>
+    )}
+    <p class="empty" id="none" hidden={posts.length>0}>{posts.length>0 ? '没有符合条件的文章，换个词试试。' : '暂时没有文章。'}</p>
+  </section>
+  <script is:inline>
+    (() => {
+      const input = document.getElementById('search');
+      const buttons = [...document.querySelectorAll('[data-tag]')];
+      const rows = [...document.querySelectorAll('.record')];
+      const params = new URLSearchParams(location.search);
+      input.value = params.get('q') || '';
+      let tag = buttons.find(b => b.dataset.tag === params.get('tag'))?.dataset.tag || '';
+      function filter() {
+        const words = input.value.toLowerCase().trim().split(/\s+/);
+        let count = 0;
+        buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tag === tag)));
+        rows.forEach(r => {
+          r.hidden = !words.every(q => r.dataset.search.includes(q)) || (!!tag && !JSON.parse(r.dataset.tags).includes(tag));
+          if (!r.hidden) count++;
+        });
+        document.querySelectorAll('.year').forEach(y => { y.hidden = !y.querySelector('.record:not([hidden])'); });
+        document.getElementById('total').textContent = '共 '+count+' 篇';
+        document.getElementById('none').hidden = count !== 0;
+      }
+      buttons.forEach(b => b.addEventListener('click', () => { tag=b.dataset.tag; filter(); }));
+      input.addEventListener('input',filter);
+      document.getElementById('filters').hidden = false;
+      filter();
+    })();
+  </script>
+</Shell>

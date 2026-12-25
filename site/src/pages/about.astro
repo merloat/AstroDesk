@@ -1,0 +1,15 @@
+---
+import Shell from '../components/Shell.astro';
+import Arrow from '../components/Arrow.astro';
+import { site } from '../lib.js';
+---
+<Shell title="关于" path="/about/" active="/about/" summary={site.about}>
+  <article class="narrow page about">
+    {site.avatar && <img class="portrait" src={site.avatar} width="92" height="92" alt={site.author} />}
+    <p class="eyebrow">关于作者</p>
+    <h1>{site.author}</h1>
+    <div class="prose bio">{site.about || site.subtitle || '欢迎来到'+site.title+'。'}</div>
+    {site.email && <a class="more" href={'mailto:'+site.email}>{site.email} <Arrow /></a>}
+    <div class="pager"><a href="/archive/" class="more">浏览全部文章 <Arrow /></a></div>
+  </article>
+</Shell>
