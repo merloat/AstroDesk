@@ -22,7 +22,7 @@ const hidden = name => name.startsWith('.') || name === 'node_modules' || name =
 const isSource = path => sourceRoot.has(path) ||
   (/^(src|public)\//.test(path) && !path.split('/').some(hidden) && !/\.(pem|p12|pfx|key|crt|cer|env|db|sqlite|log|bak)$/i.test(path))
 const safePath = path => path.split('/').every(part => part && part !== '.' && part !== '..') && !/[\x00-\x1f\x7f\\]/.test(path)
-async function filesFrom(dir, source = false) {
+async function filesFrom(dir, source = false, channel='网站') {
   check(dir && isAbsolute(dir) && dir !== '/' && (await lstat(dir)).isDirectory(), '本地目录无效，请重新生成站点。')
   const files = new Map()
   async function visit(prefix) {
@@ -36,7 +36,8 @@ async function filesFrom(dir, source = false) {
       check(!source || isSource(name), '发现不应发布的源码文件，请重新生成站点。')
       const path = join(dir, name)
       const {size} = await lstat(path)
-      check(size <= 25*MiB, '存在超过 25 MiB 的文件，请压缩后再发布。')
+      check(size <= 25*MiB, channel+' 的文件 '+name+'（'+(size/MiB).toFixed(2)+' MiB，'+size+' 字节）超过 25 MiB 单文件上限。'+
+        (/\.(png|jpe?g|webp|gif|avif|mp4)$/i.test(name)?'请压缩该素材后重试。':'请拆分过长的文章或减少同一页内容。'))
       files.set(name, {path, size})
     }
   }
@@ -117,7 +118,7 @@ async function githubList(api, login) {
     '已连接 GitHub 账号 ' + login + '。暂无候选仓库，请新建私有仓库或检查令牌的仓库范围。'
   return {login,repos,message}
 }
-async function githubSnapshot(api,base,branch,info,siteId,allowInit) {
+async function githubBranches(api,base) {
   let branches
   try { branches = await api(base + '/branches?per_page=1') }
   catch(error) {
@@ -125,6 +126,11 @@ async function githubSnapshot(api,base,branch,info,siteId,allowInit) {
     branches = []
   }
   check(Array.isArray(branches), '无法确认仓库是否为空。')
+  return branches
+}
+async function githubSnapshot(api,base,branch,info,siteId,allowInit,expectedHead) {
+  const branches = await githubBranches(api,base)
+  if (typeof expectedHead==='string') check(!!branches.length===!!expectedHead,'仓库已改变，请重新核对同步范围。')
   if (!branches.length) {
     check(allowInit, '目标仓库已为空，无法继续认领或撤下文章。请核对仓库和分支。')
     const defaultBranch = clean(info.default_branch) || 'main'
@@ -152,6 +158,7 @@ async function githubSnapshot(api,base,branch,info,siteId,allowInit) {
   }
   const head = (await read('/git/ref/heads/' + branch))?.object?.sha
   check(isSHA(head), '无法确认当前分支版本。')
+  if (expectedHead) check(expectedHead===head,'远端分支版本已改变，请重新核对同步范围。')
   const baseTree = (await read('/git/commits/' + head))?.tree?.sha
   check(isSHA(baseTree), '无法确认仓库目录版本。')
   const listing = await read('/git/trees/' + baseTree + '?recursive=1')
@@ -208,16 +215,24 @@ async function github(action, p, ctx) {
   const {siteId,expectedGitHub} = ctx
   check(validSiteId(siteId),'缺少当前站点标识，已停止同步。请重新打开站点。')
   const target = {owner,repo,full,branch}
+  if(action==='ghReview'){
+    const branches=await githubBranches(api,base)
+    if(!branches.length)check(branch===(info.default_branch||'main')&&(!info.size),'空仓库首次同步请使用默认分支，并检查仓库为空。')
+    const head=branches.length?(await api(base+'/git/ref/heads/'+branch))?.object?.sha:''
+    check(!branches.length||isSHA(head),'无法确认当前分支版本。')
+    return {...target,head,private:info.private===true}
+  }
   if (expectedGitHub != null) {
+    if(typeof expectedGitHub.private==='boolean')check(expectedGitHub.private===(info.private===true),'仓库公开范围已改变，请重新核对。')
     check(clean(expectedGitHub.full).toLowerCase() === full.toLowerCase() && expectedGitHub.branch === branch,
       '当前仓库或分支与上次发布不一致，已停止撤下。请核对 GitHub 目标。')
   }
   if (p.claim != null) check(p.confirmed === true && p.claim.full === full &&
     p.claim.branch === branch && p.claim.siteId === siteId && isSHA(p.claim.head),
     '认领目标已变更，请重新核对仓库、分支和站点。')
-  const files = await filesFrom(ctx.site, true)
+  const files = await filesFrom(ctx.site, true, 'GitHub')
   const {head,baseTree,previous,managed,legacy} = await githubSnapshot(api,base,branch,info,siteId,
-    expectedGitHub == null && p.claim == null)
+    (expectedGitHub == null || expectedGitHub.allowInit===true) && p.claim == null, expectedGitHub?.head)
   if (p.claim != null) check(legacy && p.claim.head === head,'远端版本已变更，请重新核对后再认领。')
   const edits = []
   for (const [name,id] of Object.entries(managed.files)) {
@@ -264,6 +279,13 @@ async function github(action, p, ctx) {
   check(isSHA(tree),'GitHub 未确认站点目录版本。')
   const {sha} = await api(base + '/git/commits','POST',{message:'Sync AstroDesk journal',tree,parents:[head]})
   check(isSHA(sha),'GitHub 未确认提交版本。')
+  if(typeof expectedGitHub?.head==='string'){
+    const latest=await api(base)
+    check(latest?.full_name?.toLowerCase()===full.toLowerCase() && (latest.private===true)===expectedGitHub.private &&
+      (clean(p.branch)||latest.default_branch||'main')===branch &&
+      (await api(base+'/git/ref/heads/'+branch))?.object?.sha===head,
+      '仓库、公开范围或分支版本已改变。未更新分支，请重新核对。')
+  }
   const result = await api(base + '/git/refs/heads/' + branch, 'PATCH', {sha,force:false})
   check(result?.object?.sha === sha,'GitHub 未确认分支更新，请检查仓库。')
   return {...target,message:'已同步到' + vis + '仓库 ' + full + ' · ' + branch + '，版本 ' + sha.slice(0,7) + '。',url:url + '/commit/' + sha,sha}
@@ -281,7 +303,7 @@ const contentType = {
 }
 async function deploy(api, base, project, ctx) {
   check(!project.source?.type, '这个项目已连接 Git。请通过其仓库发布，或单独创建直接上传项目。')
-  const files = await filesFrom(ctx.dist)
+  const files = await filesFrom(ctx.dist,false,'Cloudflare Pages')
   check(files.size <= 20000,'静态文件超过 20,000 个，请精简后再试。')
   const {createBLAKE3} = await import('hash-wasm')
   const hasher = await createBLAKE3()
@@ -321,6 +343,13 @@ async function deploy(api, base, project, ctx) {
   const form = new FormData()
   form.append('manifest',JSON.stringify(manifest))
   if (project.production_branch) form.append('branch',project.production_branch)
+  if(ctx.reviewedPages){
+    const latest=await api(base)
+    check(latest?.name===project.name&&latest.subdomain===ctx.reviewedPages.host&&
+      (latest.canonical_deployment?.id||'')===ctx.reviewedPages.current&&
+      clean(latest.production_branch)===ctx.reviewedPages.branch,
+      '上传期间 Pages 地址、正式部署或分支已改变。未提交部署，请重新核对。')
+  }
   const release = await api(base + '/deployments','POST',form)
   check(validDeploymentId(release?.id), '部署响应未确认，请先在 Pages 查看发布状态。')
   const id=release.id
@@ -422,17 +451,50 @@ async function cloudflare(action,p,ctx) {
   const target = clean(info?.subdomain).toLowerCase()
   check(info?.name === project && /^[a-z0-9-]+\.pages\.dev$/.test(target), '请在 Cloudflare 检查 Pages 项目名和默认域名。')
   if (action === 'cfCreate') return {message:'直接上传项目已创建。首次部署后即可访问 ' + target + '。',domain:target,project}
-  if (action === 'cfVerify') {
+  const current=info.canonical_deployment?.id
+  if(action==='cfReview') {
+    check(!info.source?.type,'这个项目已连接 Git。请通过其仓库发布，或单独创建直接上传项目。')
+    check(current==null||validDeploymentId(current),'正式部署编号无效，请到 Pages 核对。')
+    return {host:target,current:current||'',branch:clean(info.production_branch)}
+  }
+  if (action === 'cfVerify'||action==='cfReconcile') {
     // Both fields come from the saved submission, never from a pasted URL.
     const deploymentId=ctx.expectedDeploymentId
     check(validDeploymentId(deploymentId),'缺少可核验的部署编号，请在 Pages 控制台检查。')
     check(ctx.expectedPagesHost===target,'Pages 正式地址与保存记录不一致，已停止核验。')
-    const result=await api(base+'/deployments/'+deploymentId)
-    return deploymentState(result,info,deploymentId,true)
+    const candidate=validDeploymentId(current)&&current!==deploymentId?current:''
+    const url='https://'+target
+    if(action==='cfReconcile'){
+      check(candidate&&candidate===ctx.expectedCurrent,'正式部署已经改变，请先重新核验。')
+      const active=await api(base+'/deployments/'+candidate)
+      const state=deploymentState(active,info,candidate,true)
+      check(!state.failed&&!state.pending,'无法确认当前正式部署已经成功，保留原记录。')
+      const latest=await api(base)
+      check(latest?.name===project&&latest.subdomain===target&&latest.canonical_deployment?.id===candidate,
+        '核对期间正式部署有变化，已停止更新记录。')
+      return {id:deploymentId,url,current:candidate}
+    }
+    let result
+    try {result=await api(base+'/deployments/'+deploymentId)}
+    catch(error){
+      if(error.status!==404)throw error
+      return {id:deploymentId,url,pending:true,
+        ...(candidate?{reconcile:{current:candidate,reason:'missing'}}:{}),
+        message:candidate?'原部署记录不可用，当前正式部署编号不同。请在控制台核对后再确认当前部署。':
+          '原部署记录不可用或令牌无权读取，尚未核实新的正式部署。请先核对账户权限和 Pages 控制台。'}
+    }
+    const state=deploymentState(result,info,deploymentId,true)
+    if(candidate&&state.pending&&result.environment==='production'&&result.latest_stage?.name==='deploy'&&result.latest_stage.status==='success'){
+      state.reconcile={current:candidate,reason:'replaced'}
+      state.message='这次部署已完成，当前正式部署编号不同。请核对后确认当前部署，或稍后再查。'
+    }
+    return state
   }
   if (action === 'cfDeploy') {
-    if (ctx.expectedPagesHost != null) check(info.subdomain === ctx.expectedPagesHost,
-      'Pages 正式地址与上次发布不一致，已停止撤下。请重新核对账户和项目。')
+    if (ctx.expectedPagesHost != null) check(target === ctx.expectedPagesHost,
+      'Pages 正式地址与上次发布不一致，已暂停上传。请重新核对账户和项目。')
+    if(ctx.reviewedPages)check((current||'')===ctx.reviewedPages.current&&clean(info.production_branch)===ctx.reviewedPages.branch,
+      'Pages 正式部署或分支已改变，请重新核对发布差异。')
     return deploy(api,base,info,ctx)
   }
   const domain = siteDomain(p.domain)
@@ -442,18 +504,18 @@ async function cloudflare(action,p,ctx) {
     check(added?.name === domain, '请在 Cloudflare 确认自定义域名状态。')
     return {domain,target,zoneId:cfID(added.zone_tag) ? added.zone_tag : '',message:'已关联 ' + domain + '。还需添加指向 ' + target + ' 的 CNAME，并等待验证。'}
   }
-  const current = await api(base + '/domains/' + domain).catch(error => {
+  const currentDomain = await api(base + '/domains/' + domain).catch(error => {
     if (error.status === 404) throw new Error('尚未找到此域名，请先绑定到当前 Pages 项目。')
     throw error
   })
-  check(current?.name === domain,'域名未匹配当前项目，请先完成 Pages 域名绑定。')
+  check(currentDomain?.name === domain,'域名未匹配当前项目，请先完成 Pages 域名绑定。')
   const statusText = new Map([['active','已激活'],['pending','待验证'],['initializing','正在初始化'],['deactivated','已停用'],['blocked','受限'],['error','验证异常']])
-  const status = statusText.get(current.status) || '状态未知'
+  const status = statusText.get(currentDomain.status) || '状态未知'
   let dns
   try {
-    if (cfID(current.zone_tag)) {
-      check(!zoneId || zoneId === current.zone_tag, '区域 ID 与 Pages 绑定域名不匹配。')
-      zoneId = current.zone_tag
+    if (cfID(currentDomain.zone_tag)) {
+      check(!zoneId || zoneId === currentDomain.zone_tag, '区域 ID 与 Pages 绑定域名不匹配。')
+      zoneId = currentDomain.zone_tag
     }
     if (!zoneId) zoneId = await zoneForDomain(api,id,domain)
     check(cfID(zoneId),'请填写这个域名在 Cloudflare 的 32 位区域 ID（Zone ID）。')
@@ -468,7 +530,7 @@ async function cloudflare(action,p,ctx) {
     dns = matches ? 'CNAME 已指向 ' + target + '。' : conflict ? '存在同名的其他解析记录，未做修改。' : '尚未设置指向 ' + target + ' 的 CNAME。'
     if (action === 'cfDNS' && !matches) {
       check(!conflict, '该域名已有其他解析，星笺不会覆盖。请换用空闲子域名或到 Cloudflare 核对。')
-      check(zone.status === 'active' && ['active','pending','initializing'].includes(current.status), '域名或区域状态异常，请先在 Cloudflare 核对。')
+      check(zone.status === 'active' && ['active','pending','initializing'].includes(currentDomain.status), '域名或区域状态异常，请先在 Cloudflare 核对。')
       const created = await api(recordsURL,'POST',{type:'CNAME',name:domain,content:target,ttl:1,proxied:true})
       check(created?.name === domain && created.type === 'CNAME','创建请求已提交，请在 Cloudflare 检查记录。')
       dns = '已新建代理 CNAME，指向 ' + target + '，请稍后检查域名状态。'
@@ -477,8 +539,8 @@ async function cloudflare(action,p,ctx) {
     if (action !== 'cfCheck') throw error
     dns = '未能核对 DNS。请检查区域 ID 和读取权限，或在域名服务商确认 CNAME 指向 ' + target + '。'
   }
-  return {accountId:id,project,zoneId:cfID(zoneId) ? zoneId : '',domain,target,status:current.status,message:domain + ' 在 Pages 中' + status + '。' + dns,
-    ...(current.status === 'active' ? {url:'https://' + domain} : {})}
+  return {accountId:id,project,zoneId:cfID(zoneId) ? zoneId : '',domain,target,status:currentDomain.status,message:domain + ' 在 Pages 中' + status + '。' + dns,
+    ...(currentDomain.status === 'active' ? {url:'https://' + domain} : {})}
 }
 
 // Use local OpenSSH in noninteractive batch mode. No shell, dynamic command,
@@ -614,7 +676,7 @@ async function sftp(action,p,ctx) {
         if (validSlug(slug) && /^[0-9a-f]{64}$/.test(hash)) pages[slug] = hash
       }
     }
-    const files = await filesFrom(ctx.dist)
+    const files = await filesFrom(ctx.dist,false,'SFTP')
     for (const slug of retired) {
       check(p.confirmed === true && Object.hasOwn(pages,slug) && !files.has('posts/'+slug+'/index.html'),
         '只能撤下本站在同一服务器目录上传过、且本次不再发布的文章。请重新核对清单。')
@@ -663,8 +725,8 @@ async function sftp(action,p,ctx) {
 
 export async function remote(action,payload,ctx) {
   const p = payload || {}
-  if (['ghTest','ghList','ghCreate','ghPush'].includes(action)) return github(action,p,ctx)
-  if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck','cfVerify'].includes(action)) return cloudflare(action,p,ctx)
+  if (['ghTest','ghList','ghCreate','ghPush','ghReview'].includes(action)) return github(action,p,ctx)
+  if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck','cfVerify','cfReview','cfReconcile'].includes(action)) return cloudflare(action,p,ctx)
   if (['sshTest','sshPush'].includes(action)) return sftp(action,p,ctx)
   throw new Error('不支持的连接操作。')
 }

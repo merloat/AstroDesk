@@ -81,7 +81,14 @@ function parseData(text){
   return key==='html'?restoreLegacyLinks(value):value;
  });
 }
-export function json(file){return parseData(fs.readFileSync(file,'utf8'))}
+// Never convert damaged bytes to U+FFFD and then persist that loss on the
+// next, unrelated save. JSON's historical escaped surrogates still use
+// parseData's in-memory compatibility path above.
+function strictUTF8(bytes){
+ try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}
+ catch{throw Error('文件含有无效的 UTF-8 文字，已停止读取。请保留原文件并核对完好备份。')}
+}
+export function json(file){return parseData(strictUTF8(fs.readFileSync(file)))}
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const text=x=>typeof x==='string';
 function validContent(site,posts){
@@ -112,7 +119,16 @@ export function loadLibrary(file){
  return db;
 }
 const maxMediaBytes=180_000_000,maxBytes=300_000_000;
-const envelope=(db,media)=>({format:'AstroDesk-1',site:db.site,posts:db.posts,media});
+// A fixed-width checksum keeps backupSize exact. Keep the old envelope so
+// older readers can still open a new backup. This detects accidental damage,
+// not authorship. Hash the encoded media incrementally rather than building a
+// second 300 MB string.
+const envelope=(db,media)=>({format:'AstroDesk-1',site:db.site,posts:db.posts,media,integrity:1,sha256:'0'.repeat(64)});
+function checksum(b){
+ const h=createHash('sha256').update(JSON.stringify([b.format,b.site,b.posts]));
+ for(const key of Object.keys(b.media).sort())h.update('\n').update(key).update('\n').update(b.media[key]);
+ return h.digest('hex');
+}
 function inventory(root,db){
  const dir=join(root,'media'),files=[];
  let mediaBytes=0,estimatedBytes=Buffer.byteLength(JSON.stringify(envelope(db,{})));
@@ -136,6 +152,46 @@ function explain(data,name){
  const label=article?'《'+(article.title||'未命名草稿')+'》':data.site.avatar==='/media/'+name?'网站头像':'素材库';
  return label+' · '+name;
 }
+// Validate the complete image, including every animation frame. For imported
+// assets also require the expected content-addressed filename.
+export async function checkImage(name,bytes){
+ const ext=path.extname(name).slice(1);
+ if(!mediaRE.test('/media/'+name)||!bytes.length||
+    (!/^scene[123]\./.test(name)&&name!==uid(bytes)+'.'+ext))throw Error('图片内容与文件名不符。');
+ const sharp=(await import('sharp')).default;
+ const image=sharp(bytes,{animated:true,failOn:'warning',limitInputPixels:100_000_000});
+ const meta=await image.metadata();
+ if(meta.format!==(ext==='jpg'?'jpeg':ext))throw Error('图片格式与扩展名不符。');
+ await image.resize(1,1).raw().toBuffer();
+}
+export async function imageState(root,name){
+ if(!mediaRE.test('/media/'+name))throw Error('素材名称无效。');
+ const path=join(root,'media',name);
+ const stat=fs.lstatSync(path,{throwIfNoEntry:false});
+ if(!stat)return {status:'missing',bytes:0};
+ if(!stat.isFile()||stat.size>maxMediaBytes)return {status:'unreadable',bytes:stat.size};
+ let bytes;
+ try{bytes=fs.readFileSync(path)}catch{return {status:'unreadable',bytes:stat.size}}
+ const info={bytes:bytes.length,stamp:uid(bytes)};
+ try{await checkImage(name,bytes);return {...info,status:'ok'}}
+ catch{return {...info,status:'broken'}}
+}
+export async function verifyMedia(root,data,report){
+ for(const name of mediaList(data)){
+  const {status}=await imageState(root,name);
+  if(status==='ok')continue;
+  const issue=status==='missing'?'图片丢失':'图片已损坏或无法读取';
+  const detail=explain(data,name)+'。请打开「素材库 → 素材体检」修复，或重新选择图片。';
+  if(!report)throw Error(issue+'，'+detail);
+  report.blocked=true;
+  // inspect already identifies every missing image. For corrupt files give
+  // the same direct link to the affected article.
+  if(status==='missing'&&report.notes.some(n=>n.issue==='图片丢失'||n.issue==='头像文件不存在'))continue;
+  const affected=data.posts.filter(p=>mediaList({site:{},posts:[p]}).includes(name));
+  if(data.site.avatar==='/media/'+name)report.notes.push({level:'block',issue,detail:'网站头像 · '+name+'。请在素材体检中修复。',id:'',title:''});
+  for(const p of affected)report.notes.push({level:'block',issue,detail:name+'。请在素材体检中修复或重新选择图片。',id:p.id,title:p.title});
+ }
+}
 // Export, safety copies, preview and restore must agree on recoverability.
 async function validateBackup(b){
  if(b?.format!=='AstroDesk-1'||!record(b.media)||!validContent(b.site,b.posts))throw Error('不是完整的星笺整站备份，请检查备份来源。');
@@ -144,7 +200,6 @@ async function validateBackup(b){
  for(const name of mediaList({site,posts})){
   if(!Object.hasOwn(media,name))throw Error('备份缺少图片，'+explain(b,name)+'。请找回原图或在原站重新选择图片。');
  }
- const sharp=(await import('sharp')).default;
  let mediaBytes=0;
  for(const [name,encoded] of Object.entries(media)){
   if(!mediaRE.test('/media/'+name)||typeof encoded!=='string')throw Error('备份中的图片名称或内容无效。');
@@ -152,15 +207,8 @@ async function validateBackup(b){
   mediaBytes+=bytes.length;
   checkSize(mediaBytes,0);
   try{
-   const ext=path.extname(name).slice(1);
-   if(!bytes.length||bytes.toString('base64')!==encoded||
-      (!/^scene[123]\./.test(name)&&name!==uid(bytes)+'.'+ext))throw Error();
-   // A valid WEBP header alone cannot detect a truncated image. Decode all
-   // frames sequentially per asset, including the unhashed sample images.
-   const image=sharp(bytes,{animated:true,failOn:'warning',limitInputPixels:100_000_000});
-   const meta=await image.metadata();
-   if(meta.format!==(ext==='jpg'?'jpeg':ext))throw Error();
-   await image.resize(1,1).raw().toBuffer();
+   if(bytes.toString('base64')!==encoded)throw Error();
+   await checkImage(name,bytes);
   }catch{
    throw Error('备份中的图片已损坏或无法解码，'+explain(b,name)+'。请找回完好的图片后重试。');
   }
@@ -174,6 +222,7 @@ export async function backup(root,db,dir){
  for(const {name,path} of files)media[name]=fs.readFileSync(path).toString('base64');
  const b=envelope(db,media);
  await validateBackup(b);
+ b.sha256=checksum(b);
  const body=JSON.stringify(b);
  checkSize(0,Buffer.byteLength(body));
  const file=join(dir,'星笺备份-'+now().replace(/[:.]/g,'-')+'-'+id().slice(0,4)+'.json');
@@ -198,6 +247,7 @@ export async function backup(root,db,dir){
  return file;
 }
 const pendingName='.astrodesk-restore-pending';
+export const manualBackupReceipt='last-manual-backup.json';
 const swaps=['history','media','preview','api-settings.json'];
 
 // The presence of next/studio.json is the rollback marker. A single rename
@@ -221,6 +271,11 @@ export function recoverRestore(root){
   // together locally, outside the active media library and future exports.
   const archive=join(root,'backups','恢复前-'+label);
   fs.mkdirSync(archive,{recursive:true,mode:0o700});
+  // The receipt belongs to the previous library. Archive it only after the
+  // commit, outside swaps, so interrupted pre-RC6 journals still roll back.
+  const receipt=join(root,manualBackupReceipt);
+  if(fs.lstatSync(receipt,{throwIfNoEntry:false})?.isFile())
+   fs.renameSync(receipt,join(archive,manualBackupReceipt));
   for(const name of ['history','media']){
    const saved=join(old,name);
    if(fs.existsSync(saved))fs.renameSync(saved,join(archive,name));
@@ -240,12 +295,16 @@ async function readBackup(file,expected){
  checkSize(0,bytes.length);
  if(expected!==undefined&&expected!==stamp)throw Error('备份已变化，请重新选择并核对。');
  let b;
- try{b=parseData(bytes.toString('utf8'))}catch{throw Error('备份文件格式不完整，请尝试使用其他备份。')}
- return {...await validateBackup(b),bytes:bytes.length,stamp};
+ const source=strictUTF8(bytes);
+ try{b=parseData(source)}catch{throw Error('备份文件格式不完整，请尝试使用其他备份。')}
+ const valid=await validateBackup(b);
+ const verified=Object.hasOwn(b,'sha256')||Object.hasOwn(b,'integrity');
+ if(verified&&(b.integrity!==1||b.sha256!==checksum(b)))throw Error('备份内容的完整性校验失败。请保留原文件并选择完好的备份。');
+ return {...valid,verified,bytes:bytes.length,stamp};
 }
 export async function previewBackup(file){
- const {site,posts,media,mediaBytes,bytes,stamp}=await readBackup(file);
- return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,mediaBytes,bytes,stamp};
+ const {site,posts,media,mediaBytes,bytes,stamp,verified}=await readBackup(file);
+ return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,mediaBytes,bytes,stamp,verified};
 }
 export async function restore(root,file,db,{stamp,newSpace=false}={}){
  const {site,posts,media}=await readBackup(file,stamp);

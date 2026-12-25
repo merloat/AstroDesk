@@ -58,3 +58,8 @@ catalog/detail-*.json
 *.gguf
 *.safetensors
 
+
+# Private local copies and recovery receipts
+last-manual-backup.json
+星笺未保存稿-*/
+星笺历史-*/

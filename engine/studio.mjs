@@ -1,4 +1,5 @@
 import {validContact} from '../site/src/contact.mjs';
+import {sizeHints} from './size.mjs'
 import fs from 'node:fs'
 import {join,dirname,basename} from 'node:path'
 import {seed,id,atomic,json,loadLibrary,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid} from './data.mjs'
@@ -130,11 +131,12 @@ export function inspect(db,root,{allowEmpty=false}={}){
     const relative=a[1].startsWith('/')&&!a[1].startsWith('//')
     const u=new URL(a[1],relative?(db.site.url||'https://astrodesk.invalid'):undefined)
     if(u.protocol==='mailto:')continue
-    if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error()
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||/^\.+$/.test(u.hostname))throw Error()
     if(relative||u.host===siteHost)checkPath(decodeURI(u.pathname),o)
     else if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
    }catch{add('hint','有链接格式异常','请在编辑器内检查链接。',o)}
   }
  }
+ notes.push(...sizeHints({site:db.site,posts:ready}))
  return {count:ready.length,assets:assets.size,links,notes,blocked:notes.some(n=>n.level==='block')}
 }

@@ -24,7 +24,9 @@ export function normalizeLink(value) {
     const explicit = /^https?:\/\/[^/]/i.test(link);
     if (!explicit && /^[a-z][\w+.-]*:/i.test(link) && !/^[^/:]+:\d+(?:[/?#]|$)/.test(link)) return '';
     const url = new URL(explicit ? link : 'https://' + link);
-    if (!url.hostname || url.username || url.password) return '';
+    // A relative path such as ../posts/x is not a protocol-free domain.
+    // Validate after URL canonicalisation, including escaped dots.
+    if (!url.hostname || url.hostname.startsWith('.') || url.username || url.password) return '';
     if (!explicit && !url.hostname.includes('.') && url.hostname !== 'localhost' && !url.hostname.startsWith('[')) return '';
     return url.href;
   } catch {

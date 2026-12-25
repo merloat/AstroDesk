@@ -230,6 +230,7 @@ private final class Vault {
 
 private final class Engine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "AstroDesk.engine", qos: .userInitiated)
+    private let releaseQueue = DispatchQueue(label: "AstroDesk.updates", qos: .utility)
     private let root: URL
     private let resources: URL
     private let vault: Vault
@@ -289,7 +290,9 @@ private final class Engine: @unchecked Sendable {
     }
 
     func dispatch(_ action: String, _ payload: JSONObject, reply: @escaping Reply) {
-        queue.async {
+        // Public metadata needs neither the vault nor a library lock.
+        let target = action == "releaseCheck" ? releaseQueue : queue
+        target.async {
             do {
                 let result = try self.invoke(action, payload)
                 DispatchQueue.main.async { reply(result, nil) }
@@ -559,6 +562,7 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let app = group("星笺")
         insert(app, "关于星笺", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
+        command(app, "版本与更新…", "", "updates")
         command(app, "网站设置…", ",", "settings")
         app.addItem(.separator())
         insert(app, "隐藏星笺", "h", #selector(NSApplication.hide(_:)))
@@ -764,8 +768,8 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 + ["avif", "heif"].compactMap { UTType(filenameExtension: $0) }
         case "pickFolder":
             panel.title = "选择保存位置"
-        case "pickBackup":
-            panel.title = "选择星笺备份文件"
+        case "pickBackup", "pickDraft":
+            panel.title = action == "pickDraft" ? "选择星笺导出的未保存稿 JSON" : "选择星笺备份文件"
             panel.allowedContentTypes = [.json]
         case "pickKey":
             panel.title = "选择 SSH 私钥"
@@ -837,14 +841,39 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 window.performDrag(with: event)
             }
             reply(true, nil)
-        case "pickImage", "pickImages", "pickFolder", "pickBackup", "pickKey":
+        case "pickImage", "pickImages", "pickFolder", "pickBackup", "pickDraft", "pickKey":
             if testing && action == "pickImages" { reply([String](), nil) }
-            else if testing && action == "pickBackup" {
-                let fixture = base.appendingPathComponent("fixture.json")
+            else if testing && (action == "pickBackup" || action == "pickDraft") {
+                let fixture = base.appendingPathComponent(action == "pickDraft" ? "draft-fixture.json" : "fixture.json")
                 reply(FileManager.default.fileExists(atPath: fixture.path) ? fixture.path : "", nil)
             }
             else if testing { reply("", nil) }
             else { choose(action, reply: reply) }
+        case "updatePrefs", "setUpdatePrefs", "updateTick":
+            // Global opt-in lives outside all exported or restored site data.
+            let settings = UserDefaults.standard
+            if testing {
+                reply(action == "updateTick" ? false as Any : ["auto": false, "channel": "stable"] as JSONObject, nil)
+                return
+            }
+            let prefix = "AstroDesk.release."
+            if action == "setUpdatePrefs" {
+                guard let channel = payload["channel"] as? String, ["stable","preview"].contains(channel),
+                      let enabled = payload["auto"] as? Bool else { reply(nil, "更新选项无效。"); return }
+                settings.set(channel, forKey: prefix+"channel")
+                settings.set(enabled, forKey: prefix+"enabled")
+            }
+            let auto = settings.bool(forKey: prefix+"enabled")
+            if action == "updateTick" {
+                let now = Date().timeIntervalSince1970
+                let due = auto && now - settings.double(forKey: prefix+"last") >= 86400
+                if due { settings.set(now, forKey: prefix+"last") }
+                reply(due, nil)
+            } else {
+                reply(["auto":auto, "channel":settings.string(forKey: prefix+"channel") == "preview" ? "preview" : "stable"] as JSONObject, nil)
+            }
+        case "releaseCheck" where testing:
+            reply(nil, "自测模式不检查线上版本。")
         case "openData":
             reply(!testing && NSWorkspace.shared.open(root), nil)
         case "openURL":

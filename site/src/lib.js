@@ -46,7 +46,14 @@ export function xml(s) {
     .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
     .replace(/"/g,'&quot;').replace(/'/g,'&apos;');
 }
-export const posts = data.posts.map(p => {
+const sourceParts=import.meta.glob('./articles/part-*.json',{import:'default',eager:true});
+export const splitArchive=Array.isArray(data.parts)&&data.parts.length>0;
+const articles=splitArchive?data.parts.flatMap(name=>{
+  const chunk=sourceParts['./articles/'+name];
+  if(!Array.isArray(chunk))throw Error('找不到文章分片 '+name);
+  return chunk
+}):data.posts;
+export const posts = articles.map(p => {
   const body = text(p.html);
   const summary = p.summary?.trim() || (body.length > 96 ? [...body].slice(0,95).join('')+'…' : body);
   return {...p, summary, body, coverAlt:typeof p.coverAlt==='string'?p.coverAlt:'', title:p.title || '未命名文章',

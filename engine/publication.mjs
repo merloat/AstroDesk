@@ -16,25 +16,41 @@ export function localSiteId(root) {
   return key
 }
 const validSlug = s => typeof s==='string' && s.length<=90 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s)
-const lower = s => String(s||'').toLowerCase()
+const lower = s => typeof s==='string'?s.toLowerCase():''
 const ready = db => db.posts.filter(o=>o.status==='ready')
+const githubName = e => e.full||e.url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)/)?.[1]
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+// Do not duplicate article bodies in the history, or mark an article changed
+// merely because Swift serialised its keys in a different order.
+const fingerprint = value => digest(Object.keys(value||{}).filter(key=>!['updated','status','previous'].includes(key)).sort().map(k=>[k,value[k]]))
 
-export function publishEntry(db,action,p,res,withdrawn=[]) {
+export function publishEntry(db,action,p,res,withdrawn=[],changes) {
   const posts=ready(db)
   const entry={time:new Date().toISOString(),action,pending:!!res.pending,ids:posts.map(o=>o.id),slugs:posts.map(o=>o.slug),
+    fingerprints:posts.map(fingerprint),siteHash:fingerprint(db.site),
     target:p.repo||p.project||p.host,url:res.url||'',withdrawn}
-  if(action==='ghPush') Object.assign(entry,{full:res.full,branch:res.branch,target:res.full+' · '+res.branch})
+  if(changes)entry.changes=changes
+  if(action==='ghPush') {
+    Object.assign(entry,{full:res.full,branch:res.branch,target:res.full+' · '+res.branch})
+    if(res.sha)entry.commit=res.sha
+  }
+  if(action==='sshPush'&&res.sftpState){
+    entry.target=res.sftpState.target
+    entry.siteId=res.sftpState.siteId
+    entry.pages=res.sftpState.pages
+  }
   if(action==='cfDeploy') {
     entry.accountId=p.accountId
-    if(res.id) entry.deploymentId=res.id
-    if(res.failed) entry.failed=true
+    if(res.id)entry.deploymentId=res.id
+    if(res.failed)entry.failed=true
   }
   return entry
 }
 function publicationKey(entry) {
   if(entry.action==='cfDeploy')return JSON.stringify(['cf',entry.accountId,entry.target])
+  if(entry.action==='sshPush'&&entry.siteId&&entry.target)return JSON.stringify(['ssh',entry.siteId,entry.target])
   if(entry.action==='ghPush'){
-    const full=entry.full||entry.url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)/)?.[1]
+    const full=githubName(entry)
     if(full)return JSON.stringify(['gh',lower(full),entry.branch])
   }
   return null
@@ -49,8 +65,12 @@ export function recordPublication(db,entry,{resolving=false}={}) {
   const recent=db.publishLog||[], targets=db.publishTargets||[]
   const next=[entry,...recent.filter(item=>!replace(item))]
   const stored=[],latest=new Set(),confirmed=new Set()
-  // Migrate RC3/RC4 records *before* trimming the first time RC5 publishes.
-  for(const item of [...next,...targets.filter(item=>!replace(item))]){
+  // Index targets independently from the bounded visible activity list.
+  // Import the one RC5 SFTP target before the first write to another folder.
+  const legacy=db.sftpState
+  const previous=legacy?.siteId&&legacy.target&&legacy.pages?
+    [{action:'sshPush',...legacy,slugs:Object.keys(legacy.pages),ids:[],legacy:true}]:[]
+  for(const item of [entry,...targets.filter(item=>!replace(item)),...next.slice(1),...previous]){
     if(item.failed)continue
     const key=publicationKey(item)
     if(!key||confirmed.has(key))continue
@@ -59,64 +79,123 @@ export function recordPublication(db,entry,{resolving=false}={}) {
     if(!item.pending)confirmed.add(key)
   }
   db.publishTargets=stored
-  db.publishLog=next.slice(0,30)
+  db.publishLog=next.slice(0,30).map(({pages,fingerprints,siteHash,...receipt})=>receipt)
 }
 export function resolveDeployment(db,pending,result) {
   if(!pending?.pending || !pending.deploymentId || pending.deploymentId!==result.id)
     throw Error('待核验的部署已改变，请重新检查。')
   const record={...pending,pending:!!result.pending,checkedAt:new Date().toISOString()}
+  delete record.reconcile
   if(result.failed)record.failed=true
+  if(result.pending&&result.reconcile)record.reconcile=result.reconcile
   recordPublication(db,record,{resolving:true})
 }
+export function reconcileDeployment(db,pending,state) {
+  const prior=pending?.reconcile
+  if(!pending?.pending||!prior||!state.current||state.current!==prior.current||state.id!==pending.deploymentId||
+      state.current===state.id||pagesHost(pending.url)!==pagesHost(state.url))
+    throw Error('正式部署已经改变，请重新核验。')
+  const records=publicationList(db).filter(r=>r.action==='cfDeploy'&&!r.failed&&!r.pending&&
+    r.target===pending.target&&r.accountId===pending.accountId&&pagesHost(r.url)===pagesHost(pending.url))
+  const known=records.find(r=>r.deploymentId===state.current&&!r.estimated&&Array.isArray(r.slugs))
+  // When an external deployment has no local manifest, retain a conservative
+  // union for the next review. It must never be presented as a verified list.
+  const slugs=known?.slugs||[...new Set([...(records[0]?.slugs||[]),...(pending.slugs||[])].filter(validSlug))]
+  const time=new Date().toISOString()
+  const closed={...pending,failed:true,pending:false,checkedAt:time,superseded:state.current}
+  delete closed.reconcile
+  recordPublication(db,closed,{resolving:true})
+  const baseline={action:'cfDeploy',accountId:pending.accountId,target:pending.target,url:state.url,slugs,
+    ids:known?.ids||[],deploymentId:state.current,pending:false,time,checkedAt:time,reconciled:true,estimated:!known}
+  if(known?.fingerprints)baseline.fingerprints=known.fingerprints
+  if(known?.siteHash)baseline.siteHash=known.siteHash
+  recordPublication(db,baseline)
+  return baseline
+}
+
 function previousSlugs(db,entry) {
-  const slugs=entry.slugs??entry.ids.map(id=>db.posts.find(post=>post.id===id)?.slug)
-  if(!slugs.every(validSlug))throw Error('历史记录里缺少有效的文章网址。请先在服务商处核对，未执行撤下。')
+  const slugs=entry.slugs??entry.ids?.map(id=>db.posts.find(post=>post.id===id)?.slug)
+  if(!Array.isArray(slugs)||!slugs.every(validSlug))throw Error('历史记录里缺少有效的文章网址。请先在服务商处核对，未执行撤下。')
   return slugs
 }
+export function previousSFTP(db,siteId,sshTarget) {
+  const state=(db.publishTargets||[]).find(r=>r.action==='sshPush'&&r.target===sshTarget&&r.siteId===siteId)||db.sftpState
+  return sshTarget&&siteId&&state?.target===sshTarget&&state.siteId===siteId&&state.pages ? state : null
+}
+export function previousEntry(db,action,p) {
+  const log=publicationList(db).filter(x=>!x.failed&&x.action===action)
+  if(action==='ghPush'){
+    if(!p.owner||!p.branch)throw Error('请先核对 GitHub 的实际账号和分支。')
+    const full=lower(p.owner+'/'+p.repo)
+    const matches=x=>lower(githubName(x))===full
+    return log.find(x=>matches(x)&&x.branch===p.branch)||log.find(x=>matches(x)&&!x.branch)
+  }
+  if(action==='cfDeploy')return log.find(x=>x.target===p.project&&x.accountId===p.accountId)||
+    log.find(x=>x.target===p.project&&!x.accountId)
+}
 export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false}={}) {
-  const log=publicationList(db).filter(x=>!x.failed)
-  let entry, target, before, expectedGitHub, expectedPagesHost, legacy=false
+  const entry=previousEntry(db,action,p)
+  let target, before, expectedGitHub, expectedPagesHost, legacy=false
   const mismatch='没有找到此目标的发布记录。请核对当前站点和上次的发布目标。'
   if(action==='ghPush'){
-    const repo=lower(p.repo)
-    entry=log.find(x=>{
-      if(x.action!==action)return false
-      const full=x.full||x.url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)/)?.[1]
-      return full && lower(full.split('/')[1])===repo && (!p.owner||lower(full.split('/')[0])===lower(p.owner)) && (!x.branch||!p.branch||x.branch===p.branch)
-    })
     if(!entry&&ifNeeded)return null
     if(!entry)throw Error(mismatch)
-    const full=entry.full||entry.url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)/)[1]
+    const full=githubName(entry)
     const branch=entry.branch||p.branch
     legacy=!entry.branch||!entry.slugs
     expectedGitHub={full,branch}
     target=full+' · '+branch
     before=previousSlugs(db,entry)
   }else if(action==='cfDeploy'){
-    entry=log.find(x=>x.action===action && x.target===p.project && (!x.accountId||x.accountId===p.accountId))
     if(!entry&&ifNeeded)return null
     if(entry?.pending&&entry.deploymentId)
       throw Error('上次部署仍待确认，请先在 Cloudflare 页点「重新核验」，无需重复发布。')
     expectedPagesHost=pagesHost(entry?.url)
     if(!entry)throw Error(mismatch)
-    legacy=!entry.accountId||!entry.slugs
+    legacy=!entry.accountId||!entry.slugs||!!entry.estimated
     target=p.project+' · '+expectedPagesHost
     before=previousSlugs(db,entry)
   }else if(action==='sshPush'){
-    const state=db.sftpState
-    if(!sshTarget||state?.target!==sshTarget||state.siteId!==siteId)
-      throw Error('当前目录缺少可核验的上传记录。RC2 没有记录旧页面校验值，请先在服务器核对旧页，星笺不会覆盖来源不明的文件。')
-    target=p.user+'@'+p.host+':'+(p.port||22)+' '+p.path
+    const state=previousSFTP(db,siteId,sshTarget)
+    if(!state&&ifNeeded)return null
+    if(!state)throw Error('当前目录缺少可核验的上传记录。请在服务器核对旧页，星笺不会覆盖来源不明的文件。')
+    target=sshTarget
     before=Object.keys(state.pages)
   }else throw Error('请选择一个发布渠道。')
   const current=new Set(ready(db).map(o=>o.slug))
   const removed=[...new Set(before.filter(s=>validSlug(s)&&!current.has(s)))].sort()
   if(!removed.length&&ifNeeded)return null
   if(entry?.pending)throw Error('上次部署仍待确认。旧版未保存部署编号，请先在 Pages 控制台核对上线状态。')
-  if(action==='ghPush'&&!expectedGitHub.branch)throw Error('请先在 GitHub 连接设置中明确填写上次使用的分支。')
   if(action==='cfDeploy'&&(!expectedPagesHost||!p.accountId))throw Error(mismatch)
   if(!removed.length)throw Error('没有待撤下的网址。请先将对应文章移回草稿，或核对上次的发布目标。')
-  const proof=JSON.stringify([siteId,db.rev,action,target,p,removed,entry?.time])
-  const token=createHash('sha256').update(proof).digest('hex')
+  const token=digest([siteId,db.rev,action,target,p,removed,entry?.time])
   return {target,removed,legacy,token,expectedGitHub,expectedPagesHost}
+}
+
+export function publicationReview(db,action,p,{siteId,sshTarget,resolved,retire=false}){
+  const ssh=action==='sshPush',git=action==='ghPush'
+  const receipt=ssh?previousSFTP(db,siteId,sshTarget):previousEntry(db,action,p)
+  // Recent rows are deliberately compact. Prefer the retained fingerprint
+  // index only if it corresponds to this exact receipt.
+  const full=receipt&&(db.publishTargets||[]).find(x=>x.time===receipt.time&&publicationKey(x)===publicationKey(receipt))
+  const old=full||receipt
+  const before=old?(ssh?Object.keys(old.pages):previousSlugs(db,old)):[]
+  const previous=new Map((old?.slugs||[]).map((slug,i)=>[slug,old?.fingerprints?.[i]]))
+  const known=new Set(before)
+  const changes={added:[],updated:[],unknown:[],unchanged:[],removed:[],retained:[]}
+  for(const o of ready(db)){
+    const prior=previous.get(o.slug)
+    const key=!known.has(o.slug)?'added':!prior?'unknown':prior===fingerprint(o)?'unchanged':'updated'
+    changes[key].push(o.slug)
+  }
+  const plan=withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded:!retire})
+  if(plan)changes[ssh&&!retire?'retained':'removed']=plan.removed
+  const withdrawal=ssh&&!retire?null:plan
+  const target=git?p.owner+'/'+p.repo+' · '+p.branch:ssh?sshTarget:p.project+' · '+resolved.host
+  const baselineHost=!ssh&&!git&&pagesHost(old?.url)
+  const changedHost=baselineHost&&baselineHost!==resolved.host?baselineHost:''
+  const changedDeployment=!git&&!ssh&&old?.deploymentId&&resolved.current&&old.deploymentId!==resolved.current
+  const review=digest([siteId,db.rev,action,target,p,resolved,retire,changes,old?.time])
+  return {review,target,changes,withdrawal,changedHost,estimated:!!old?.estimated,changedDeployment:!!changedDeployment,
+    retire,priorTime:old?.time,wasPublished:!!old,siteChanged:old?.siteHash?old.siteHash!==fingerprint(db.site):null,resolved}
 }

@@ -22,5 +22,7 @@ export function pendingDeployment(db,c) {
   if (!c?.accountId || !c.project) return null
   const current=publicationList(db).find(r=>r.action==='cfDeploy' && r.target===c.project &&
     r.accountId===c.accountId && !r.failed)
-  return current?.pending ? current : null
+  if (!current?.pending) return null
+  return (db.publishTargets||[]).find(r=>r.pending&&r.action==='cfDeploy'&&r.target===c.project&&
+    r.accountId===c.accountId&&r.deploymentId===current.deploymentId) || current
 }

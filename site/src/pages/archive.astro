@@ -1,6 +1,6 @@
 ---
 import Shell from '../components/Shell.astro';
-import { dateLabel, href, posts, site } from '../lib.js';
+import { dateLabel, href, posts, site, splitArchive } from '../lib.js';
 const tags = site.showTags ? [...new Set(posts.flatMap(p => p.tags))] : [];
 const byYear = new Map();
 for (const post of posts) {
@@ -23,12 +23,14 @@ for (const post of posts) {
         {tags.map(tag => <button type="button" data-tag={tag} aria-pressed="false">#{tag}</button>)}
       </div>}
     </div>
+    {splitArchive && <p hidden id="searchStatus" aria-live="polite"><span></span> <button type="button" hidden>重试</button></p>}
     {Array.from(byYear.entries()).map(([year, list]) =>
       <section class="year">
         {year && <h2>{year}</h2>}
         {list.map(post =>
           <a class="record" href={href(post)}
-              data-search={[post.title, post.category, site.showTags ? post.tags.join(' ') : '', post.summary, post.body].join(' ').toLowerCase()}
+              data-search={[post.title, post.category, site.showTags ? post.tags.join(' ') : '', post.summary, splitArchive ? '' : post.body].join(' ').toLowerCase()}
+              data-lazy={splitArchive?'body':undefined}
               data-tags={JSON.stringify(site.showTags ? post.tags : [])}>
             {site.showDate && post.date && <time datetime={post.date}>{dateLabel(post.date).slice(5)}</time>}
             <span>{post.title}</span>
@@ -46,7 +48,48 @@ for (const post of posts) {
       const params = new URLSearchParams(location.search);
       input.value = params.get('q') || '';
       let tag = buttons.find(b => b.dataset.tag === params.get('tag'))?.dataset.tag || '';
+      // Long sites keep one public copy of each body, on its own article URL.
+      // No extra search files to leave behind when SFTP takes a post offline.
+      const lazy = rows.filter(row=>row.hasAttribute?.('data-lazy'));
+      let phase = 'idle', timer;
+      const status = document.getElementById('searchStatus');
+      async function loadBodies(){
+        phase='busy';
+        const pending=lazy.filter(row=>row.hasAttribute('data-lazy'));
+        async function next(){
+          while(pending.length){
+            const row=pending.shift();
+            try{
+              const response=await fetch(row.getAttribute('href'),{credentials:'omit',redirect:'error'});
+              if(!response.ok)throw Error();
+              const template=document.createElement('template');
+              template.innerHTML=await response.text();
+              const node=template.content.querySelector('article .prose');
+              if(!node)throw Error();
+              for(const child of node.querySelectorAll('p,div,br,hr,li,blockquote,pre,h1,h2,h3,h4,img'))child.after(' ');
+              row.dataset.search+=' '+node.textContent.replace(/\s+/g,' ').trim().toLowerCase();
+              row.removeAttribute('data-lazy');
+            }catch{ /* keep the metadata search usable and offer a retry */ }
+          }
+        }
+        await Promise.all([next(),next(),next()]);
+        phase=lazy.some(row=>row.hasAttribute('data-lazy'))?'partial':'done';
+        filter();
+      }
+      function searchState(){
+        if(!lazy.length)return;
+        clearTimeout(timer);
+        const active=!!input.value.trim() && phase!=='done';
+        status.hidden=!active;
+        if(!active)return;
+        const partial=phase==='partial';
+        status.querySelector('span').textContent=partial?'部分文章暂时无法加载，结果可能不完整。':'正在检索全文，先显示已找到的结果…';
+        status.querySelector('button').hidden=!partial;
+        if(phase==='idle')timer=setTimeout(loadBodies,320);
+      }
+      if(lazy.length)status.querySelector('button').onclick=()=>{phase='idle';filter()};
       function filter() {
+        searchState();
         const words = input.value.toLowerCase().trim().split(/\s+/);
         let count = 0;
         buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tag === tag)));
