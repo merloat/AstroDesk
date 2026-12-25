@@ -39,6 +39,7 @@ function clean(input) {
   if(!name)return null
   const tags=Array.isArray(input.tags)?[...new Set(input.tags.map(t=>safeText(t,32)).filter(Boolean))].slice(0,12):[]
   return {id:input.id,name,author:safeText(input.author)||'未署名',free:input.free,tags,
+    ...(typeof input.description==='string'?{description:safeText(input.description,380)}:{}),
     updated:validDate(input.updated),image:validImage(input.image)?input.image:'',
     preview:external(input.preview),repo:input.free?external(input.repo,true):''}
 }
@@ -130,10 +131,10 @@ function detailCached(row,ctx) {
   const record=read(detailPath(ctx,row.id),16384)
   const stored=clean(record?.item)
   if(!stored||stored.id!==row.id||stored.free!==row.free||(row.updated&&stored.updated<row.updated))return row
-  return {...row,...stored}
+  return {...row,...stored,cachedAt:validDate(record.cachedAt)}
 }
 function visible(row,cover) {
-  const {image,...item}=row
+  const {image,description,cachedAt,...item}=row
   return {...item,url:home(item.id),price:price(item.free),cover}
 }
 async function currentPage(rows,ctx,online) {
@@ -174,21 +175,28 @@ export async function catalog(action,payload={},ctx) {
     if(!validSlug(id))throw Error('主题编号无效。')
     let row=data.items.find(item=>item.id===id)||builtin.get(id)
     if(!row)throw Error('未找到此主题，请先刷新目录。')
-    row=detailCached(row,state)
-    let description=''
+    const local=detailCached(row,state)
+    if(local!==row)source='cache'
+    row=local
     if(payload.refresh===true){
       try{
         const entry=await download(request,portal+'/details?slug='+encodeURIComponent(id),{max:MB,signal:AbortSignal.timeout(9000)})
         const result=providerItem(entry,builtin,new Set(row.tags.includes('Blog')?[id]:[]))
-        if(!result||result.id!==id)throw Error()
-        row=result
-        description=safeText(entry.Theme.description,380)
+        // Do not overwrite the last good detail with a stale server replica.
+        if(!result||result.id!==id||(row.updated&&result.updated<row.updated))throw Error()
+        const sameVersion=row.updated===result.updated&&row.free===result.free
+        result.description=safeText(entry.Theme.description,380)||(sameVersion?row.description:'')||''
+        if(!result.image&&sameVersion)result.image=row.image
+        const cachedAt=new Date().toISOString()
+        row={...result,cachedAt}
         source='live'
-        try{save(detailPath(state,id),{item:row})}catch{message='详情已加载，缓存保存失败。'}
+        try{save(detailPath(state,id),{item:result,cachedAt})}catch{message='详情已加载，缓存保存失败。'}
       }catch{message='暂时无法更新主题详情，当前显示本机信息。'}
     }
-    const [item]=await currentPage([row],state,payload.refresh===true&&payload.covers!==false)
-    return {...item,description,source,message}
+    // Do not re-read older fields if writing this fresh response failed.
+    const stop=payload.refresh===true&&payload.covers!==false?AbortSignal.timeout(9500):null
+    const cover=await getCover(row,state,stop).catch(()=>'')
+    return {...visible(row,cover),description:row.description||'',cachedAt:row.cachedAt||'',source,message}
   }
 
   if(payload.refresh===true){

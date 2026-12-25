@@ -1,4 +1,5 @@
-import {projectAddress} from './engine/pages.mjs';
+import {projectAddress,publicationList,pendingDeployment} from './engine/pages.mjs';
+import {validContact} from './site/src/contact.mjs';
 import {normalizeLink} from './engine/link.mjs';
 import {MAX_POST_HTML,truncate} from './engine/limits.mjs';
 import releaseInfo from './package.json';
@@ -25,7 +26,19 @@ const readText=s=>{const t=document.createElement('template');t.innerHTML=s;retu
 const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(12)),x=>x.toString(16).padStart(2,'0')).join('');
 const wait=t=>new Promise(r=>setTimeout(r,t));
 const size=n=>n>1048576?(n/1048576).toFixed(1)+' MB':Math.ceil(n/1024)+' KB';
-const call=async(action,payload={})=>{try{return await window.webkit.messageHandlers.bridge.postMessage({action,payload:JSON.parse(JSON.stringify(payload))})}catch(e){throw Error(e.message||String(e))}};
+let workspaceID='';
+const call=async(action,payload={})=>{
+ const workspace=workspaceID;
+ try{
+  const result=await window.webkit.messageHandlers.bridge.postMessage({action,workspace,payload:JSON.parse(JSON.stringify(payload))});
+  if(workspace!==workspaceID)throw Error('站点已切换，已忽略上个站点的结果。');
+  const value=result?.db??result;
+  if(value?.site&&Array.isArray(value.posts)){
+   Object.defineProperty(value,'workspaceID',{value:action==='switchSpace'?payload.id:workspace});
+  }
+  return result;
+ }catch(e){throw Error(e.message||String(e))}
+};
 let db,page='home',filter='all',layout='list',q='',sort='edited',mode='auto',editor=null,current=null,dirty=false,saveTimer,savePending,version=0,moving=false,saveIssue='',settingDirty=false,connDirty=false,connTab='cf',mediaFor='',library=[],versions=[],lastPage='home',previewPath='/',tokens={},projects=[],autoTimer,preparing=false;
 const themes={wheat:['麦穗','米黄纸面，麦田落日与暖棕文字。','#954b22'],bamboo:['青竹','浅绿底色，竹影山水与深绿文字。','#21634d'],ink:['纸页','暖白纸色，适合专注阅读。','#a24d34'],lens:['映像','以封面为主角的影像杂志。','#126559'],orbit:['夜航','深色时间线，收集灵感。','#b4a1ff'],astropaper:['AstroPaper','等宽字体、深浅切换与蓝色标题。','#006cac'],blog:['Astro Blog','全幅首图与双栏图集。','#2337ff'],fuwari:['Fuwari','全宽横幅与作者侧栏。','#5278c4'],astronano:['AstroNano','个人名片与动态文章列表。','#256d56']};
 const labels={all:'全部',draft:'草稿',ready:'可发布',sample:'示例',trash:'最近删除'};
@@ -46,12 +59,12 @@ function pauseEditing(){
 function toast(s,error=false){clearTimeout(toastID);const t=$('#toast');t.className='show '+(error?'error':'');t.innerHTML=ic(error?'TriangleAlert':'CheckCircle2',18)+'<span>'+esc(s)+'</span>';toastID=setTimeout(()=>{t.className=''},error?6800:3000)}
 function error(e){toast(e.message||String(e),true)}
 async function busy(message,f){if(preparing)throw Error('上一步还在进行。');preparing=true;html('#wait',`<div class="busy"><b class="spin"></b>${esc(message)}</div>`);try{return await f()}finally{html('#wait','');preparing=false}}
-function show(title,body,foot='',cls=''){closePicker();$('#shell').inert=true;html('#overlay',`<section class="modal ${cls}"><div class="modalhead"><h2>${esc(title)}</h2>${btn('close','','X','clear','关闭')}</div><div class="modalbody">${body}</div>${foot?'<footer>'+foot+'</footer>':''}</section>`)}
+function show(title,body,foot='',cls=''){closePicker();$('#shell').inert=true;html('#overlay',`<section role="dialog" aria-modal="true" aria-labelledby="dialogTitle" class="modal ${cls}"><div class="modalhead"><h2 id="dialogTitle">${esc(title)}</h2>${btn('close','','X','clear','关闭')}</div><div class="modalbody">${body}</div>${foot?'<footer>'+foot+'</footer>':''}</section>`)}
 let chosenBackup=null;
 function close(){chosenBackup=null;closePicker();$('#shell').inert=false;html('#overlay','');mediaFor=''}
 let confirmResolve;
 function ask(title,msg,yes='确认',danger=false){
- return new Promise(resolve=>{confirmResolve=resolve;$('#overlay').inert=true;$('#shell').inert=true;html('#confirm',`<section class="modal confirm"><div class="modalbody"><div class="bubble ${danger?'red':''}">${ic(danger?'TriangleAlert':'Info',24)}</div><h2>${esc(title)}</h2><p>${esc(msg)}</p></div><footer>${btn('no','取消')}${btn('yes',yes,'',danger?'danger':'primary')}</footer></section>`);$('#confirm button').focus()})
+ return new Promise(resolve=>{confirmResolve=resolve;$('#overlay').inert=true;$('#shell').inert=true;html('#confirm',`<section role="alertdialog" aria-modal="true" aria-label="${esc(title)}" class="modal confirm"><div class="modalbody"><div class="bubble ${danger?'red':''}">${ic(danger?'TriangleAlert':'Info',24)}</div><h2>${esc(title)}</h2><p>${esc(msg)}</p></div><footer>${btn('no','取消')}${btn('yes',yes,'',danger?'danger':'primary')}</footer></section>`);$('#confirm button').focus()})
 }
 function respond(ok){html('#confirm','');$('#overlay').inert=false;$('#shell').inert=!!$('#overlay .modal');const f=confirmResolve;confirmResolve=null;f?.(ok)}
 const modes=[['auto','Monitor','跟随系统'],['light','Sun','浅色'],['dark','Moon','深色'],['wheat','Wheat','麦穗 · 米黄'],['bamboo','Leaf','青竹 · 浅绿']];
@@ -115,7 +128,7 @@ function newPost(o){const id=uid();return {...(o||{title:'',summary:'',html:'',t
 const formats=[
  ['undo','Undo2','撤销 ⌘Z'],['redo','Redo2','重做'],[],['h2','Heading2','大标题'],['h3','Heading3','小标题'],['bold','Bold','粗体 ⌘B'],['italic','Italic','斜体 ⌘I'],['strike','Strikethrough','删除线'],[],['bullet','List','项目列表'],['ordered','ListOrdered','有序列表'],['quote','Quote','引用'],['code','Code','代码块'],['rule','Minus','分割线'],[],['link','Link','添加链接 ⌘K'],['image','Picture','插入图片，选中图片后可编辑说明']];
 function editPost(post){
- previousAI=null;current={...post};dirty=false;saveIssue='';version=0;
+ previousAI=null;previousCover=null;historySession=null;versions=[];current={...post};dirty=false;saveIssue='';version=0;
  head('',`<small id="saved"></small>${btn('assist','AI 助手','Sparkles','aibtn')}${btn('save','','Save','clear','保存 ⌘S')}${btn('history','','History','clear','历史版本')}${btn('preview','预览','Eye')}<span id="readybutton"></span>${btn('editorMore','','Ellipsis','clear','更多操作')}`,btn('go:home','文章','ChevronLeft','clear')+'<i></i><span id="editorLabel"></span>');
  html('#body',`<div class="editing"><section class="paper">
  <div class="format">${formats.map(([a,i,t])=>a?btn('format:'+a,'',i,'clear',t):'<i></i>').join('')}<span class="spacer"></span>${btn('focus','','Maximize2','clear','专注模式')}${btn('panel','','PanelRight','clear','文章设置')}</div>
@@ -127,14 +140,36 @@ function editPost(post){
  ${input('category','分类',post.category,'例如，生活','', 'maxlength="36"')}
  ${input('tags','标签',post.tags.join('，'),'旅行，摄影','最多 16 个，每个 36 字，用逗号分开')}
  ${input('date','文章日期',post.date,'','仅控制显示和排序','type="date"')}
- ${input('slug','文章网址',post.slug,'自动生成','只用英文、数字和短横线。发布后修改会改变链接。','maxlength="90" autocapitalize="off"')}
+ ${input('slug','文章网址',post.slug,'例如 my-story','只用英文、数字和短横线。发布后修改会改变链接。','maxlength="90" autocapitalize="off" spellcheck="false"')}
  </aside></div>`);
  renderCover();updateEditStatus();
+ // Keep this set private to one editor. A late reply from another site
+ // must never grant access to its images in the current document.
+ const known=new Set(db.posts.map(p=>p.cover).filter(Boolean));
+ if(db.site.avatar)known.add(db.site.avatar);
+ editorMedia=known;
+ editorMediaReady=call('listMedia').then(rows=>{for(const row of rows)known.add(row.src)}).catch(()=>{});
+ let skippedImages=0;
  editor=new Editor({element:$('#composer'),extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false,autolink:true,defaultProtocol:'https'}}),Image.configure({allowBase64:false}),Placeholder.configure({placeholder:'从这里开始写作…'})],content:post.html,
-  editorProps:{attributes:{lang:'zh-CN','aria-label':'正文',spellcheck:'false'},handlePaste(view,event){const f=Array.from(event.clipboardData?.files||[]).find(f=>f.type.startsWith('image/'));if(f){addFile(f).catch(error);return true}return false},
-   handleDrop(view,event,slice,moved){if(!moved&&event.dataTransfer?.files.length){addFile(event.dataTransfer.files[0]).catch(error);return true}return false},
-   transformPastedHTML(s){return s.replace(/<img\b[^>]*>/gi,'')}},
+  editorProps:{attributes:{lang:'zh-CN','aria-label':'正文',spellcheck:'false'},
+   transformPastedHTML(source){
+    const result=clipboardHTML(source,known);
+    skippedImages=result.skipped;
+    return result.content
+   },
+   handlePaste(view,event,slice){
+    const skipped=skippedImages;skippedImages=0;
+    return insertClipboard(event.clipboardData,slice,skipped)
+   },
+   handleDrop(view,event,slice,moved){
+    const skipped=skippedImages;skippedImages=0;
+    return !moved&&insertClipboard(event.dataTransfer,slice,skipped)
+   }},
+  onDestroy(){
+   if(editorMedia===known){historySession=null;versions=[];previousCover=null;editorMedia=null}
+  },
   onUpdate:()=>{changed();countWords()},onTransaction:()=>queueMicrotask(formatActive)});
+ editor.state.doc.descendants(node=>{if(node.type.name==='image')known.add(node.attrs.src)});
  $$('.format button').forEach(b=>b.onmousedown=e=>e.preventDefault());
  $$('.editing input,.editing textarea').forEach(el=>el.oninput=changed);
  $('#tags').addEventListener('input',()=>{
@@ -143,12 +178,32 @@ function editPost(post){
   hint.classList.toggle('redtext',over);
   hint.textContent=over?'标签超限，只会保存前 16 个，每个最多 36 字。':'最多 16 个，每个 36 字，用逗号分开';
  });
- $('#slug').onblur=()=>{let v=val('slug').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');if(!v||db.posts.some(p=>p.id!==current.id&&p.slug===v&&p.status!=='trash')){v=current.slug;toast('网址为空、重复或格式不对，已保留原网址。',true)}$('#slug').value=v;changed()};
+ const slug=$('#slug');
+ slug.oninput=()=>{slugHint(slug.value===current.slug?'':'按回车、⌘S 或移开焦点后确认网址。');updateEditStatus()};
+ slug.onblur=()=>commitSlug();
+ slug.onkeydown=event=>{
+  if(event.isComposing||composing)return;
+  if(event.key==='Enter'){event.preventDefault();slug.blur()}
+  if(event.key==='Escape'){event.preventDefault();event.stopPropagation();slug.value=current.slug;slugHint('');slug.blur();updateEditStatus()}
+ };
  $('.scroll').onclick=e=>{if(e.target.matches('.scroll,.page,#composer'))editor.commands.focus('end')};
  $('#composer').addEventListener('dblclick',e=>{if(e.target.matches('img')&&editor.isActive('image'))pictureAlt()});countWords();if(!post.title)$('#postTitle').focus();
 }
 function countWords(){if(!editor)return;const n=editor.getText().replace(/\s/g,'').length;html('#count',n+' 字　约 '+Math.max(1,Math.ceil(n/400))+' 分钟读完')}
-function renderCover(){$('#coverDesc')?.classList.toggle('hide',!current.cover);html('#postCover',current.cover?`<div class="cover"><img src="${esc(current.cover)}"><div>${btn('pick:cover','更换')}${btn('clearCover','','X','','移除封面')}</div></div>`:btn('pick:cover','选择封面','ImagePlus','placeholder'))}
+let previousCover=null;
+function setCover(src,undo=false){
+ if(!current||!editor||current.cover===src)return;
+ const old={src:current.cover,alt:val('coverAlt')};
+ const alt=undo?previousCover.alt:'';
+ previousCover=undo?null:old;
+ current.cover=src;current.coverAlt=alt;$('#coverAlt').value=alt;
+ renderCover();changed()
+}
+function renderCover(){
+ $('#coverDesc')?.classList.toggle('hide',!current.cover);
+ const undo=previousCover?btn('undoCover','','Undo2','','撤销封面修改并还原说明'):'';
+ html('#postCover',current.cover?`<div class="cover"><img src="${esc(current.cover)}"><div>${undo}${btn('pick:cover','更换')}${btn('clearCover','','X','','移除封面')}</div></div>`:btn('pick:cover','选择封面','ImagePlus','placeholder')+(previousCover?btn('undoCover','还原封面和说明','Undo2','link'):''))
+}
 function formatActive(){
  if(!editor||editor.isDestroyed)return;
  const map={h2:['heading',{level:2}],h3:['heading',{level:3}],bold:['bold'],italic:['italic'],strike:['strike'],bullet:['bulletList'],ordered:['orderedList'],quote:['blockquote'],code:['codeBlock'],link:['link']};
@@ -176,19 +231,54 @@ function format(kind){
 function updateEditStatus(){
  if(!current)return;
  const ready=current.status==='ready';
- html('#saved',saveIssue?esc(saveIssue)+' '+btn('rescue','导出全文','FileDown','link'):esc(savePending?'保存中…':dirty?'等待保存':pick(current.id)?'已存到本机':'自动保存'));
+ html('#saved',saveIssue?esc(saveIssue)+' '+btn('rescue','导出全文','FileDown','link'):esc(savePending?'保存中…':dirty?'等待保存':val('slug')!==current.slug?'网址待确认':pick(current.id)?'已存到本机':'自动保存'));
  html('#editorLabel',`<span class="badge ${current.status}">${labels[current.status]}</span>`);
- html('#readybutton',btn('toggleReady',ready?'移回草稿':'设为可发布',ready?'RotateCcw':'Check',ready?'':'primary'));
+ // A slug blur can run between pointer-down and click. Keep the button
+ // mounted unless the action actually changes.
+ const target=$('#readybutton');
+ if(target&&target.dataset.status!==current.status){
+  target.dataset.status=current.status;
+  html('#readybutton',btn('toggleReady',ready?'移回草稿':'设为可发布',ready?'RotateCcw':'Check',ready?'':'primary'));
+ }
 }
 function changed(){if(!current)return;dirty=true;version++;saveIssue='';clearTimeout(saveTimer);updateEditStatus();saveTimer=setTimeout(()=>savePost(false).catch(error),760)}
+function slugHint(message,warning=false){
+ const hint=$('#slug').nextElementSibling;
+ hint.classList.toggle('redtext',warning);
+ hint.textContent=message||'只用英文、数字和短横线。发布后修改会改变链接。'
+}
+// The field is provisional. Until blur, Enter or an explicit save, autosave
+// includes every other edit but only the last committed article address.
+function commitSlug(){
+ const field=$('#slug');
+ if(!field||!current||field.value===current.slug)return;
+ const slug=field.value.toLowerCase().trim();
+ if(!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)||slug.length>90||db.posts.some(p=>p.id!==current.id&&p.status!=='trash'&&p.slug===slug)){
+  field.value=current.slug;
+  const message='网址为空、重复或格式不对，已保留原网址。';
+  slugHint(message,true);toast(message,true);updateEditStatus();return
+ }
+ field.value=slug;
+ if(slug===current.slug){slugHint('');updateEditStatus();return}
+ const old=current.slug;
+ const linked=row=>!row.failed&&(Array.isArray(row.slugs)?row.slugs.includes(old):Array.isArray(row.ids)&&row.ids.includes(current.id));
+ const published=current.status==='ready'||db.publishLog?.some(linked)||db.publishTargets?.some(linked);
+ slugHint(published?'重新发布后，旧网址 /posts/'+old+'/ 可能失效，请同步修改指向它的链接。':'',published);
+ current.slug=slug;changed()
+}
 function formPost(){
- const slug=val('slug').toLowerCase().trim();
- return {...current,title:val('postTitle').trim(),coverAlt:current.cover?val('coverAlt'):'',html:editor.getHTML(),slug:/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)&&!db.posts.some(p=>p.id!==current.id&&p.status!=='trash'&&p.slug===slug)?slug:current.slug,category:val('category'),tags:val('tags').split(/[,，、]/),summary:val('summary'),date:val('date')||current.date};
+ return {...current,title:val('postTitle').trim(),coverAlt:current.cover?val('coverAlt'):'',html:editor.getHTML(),category:val('category'),tags:val('tags').split(/[,，、]/),summary:val('summary'),date:val('date')||current.date};
 }
 async function savePost(manual=false,ensure=false){
  if(!current)return;
+ if(manual){
+  if(composing||editor?.view?.composing)throw Error('请先确认输入法中的文字，再保存。');
+  commitSlug()
+ }
+ const instance=editor,id=current.id;
  clearTimeout(saveTimer);
  while(savePending)await savePending;
+ if(instance!==editor||current?.id!==id||editor?.isDestroyed)return;
  if(!dirty&&!manual&&!ensure)return;
  if(!dirty&&pick(current.id)&&!manual)return;
  const data=formPost(),v=version;
@@ -203,17 +293,91 @@ async function savePost(manual=false,ensure=false){
  updateEditStatus();await savePending
 }
 async function toggleReady(){
+ const instance=editor;
+ commitSlug();
  await savePost(false,true);
+ if(editor!==instance||!current||moving||closing)return;
  if(current.status==='draft'&&(!val('postTitle').trim()||(!editor.getText().trim()&&!editor.getHTML().includes('<img'))))throw Error('写好标题和正文后，就可以设为可发布了。');
  current.status=current.status==='ready'?'draft':'ready';dirty=true;version++;
  await savePost(true);
+ if(editor!==instance||!current||moving||closing)return;
  if(current.status==='ready'){
  show('已加入发布清单',`<p>《${esc(current.title)}》已保存在本机。你可以继续修改，准备好后到「发布与连接」发布整个网站。</p>`,btn('close','继续写作')+btn('go:publish','查看发布清单','CloudUpload','primary'));
  }else toast('已移回草稿。要撤下已上线的文章，请到「发布与连接」核对待撤下的网址。');
 }
+let historySession=null;
+function isHistoryCurrent(session){
+ return session&&session===historySession&&page==='edit'&&!moving&&!closing&&!preparing&&!confirmResolve&&
+  session.instance===editor&&!editor?.isDestroyed&&current?.id===session.id&&version===session.version&&
+  db.workspaceID===session.space&&(session.rev===undefined||session.rev===db.rev)
+}
 async function history(){
- await savePost(false,true);versions=await call('history',{id:current.id});
- show('历史版本',versions.length?versions.map((o,i)=>`<div class="hist"><div><b>${esc(o.title||'未命名')}</b><small>${fmt(o.updated)}</small><p>${esc(readText(o.html).slice(0,80))}</p></div>${btn('version:'+i,'恢复')}</div>`).join(''):empty('还没有旧版本','编辑时会定期保留历史。手动保存可创建还原点。','','History'))
+ if(!current||!editor)return;
+ commitSlug();
+ const session={instance:editor,id:current.id,version,space:db.workspaceID};
+ historySession=session;versions=[];
+ await savePost(false,true);
+ if(!isHistoryCurrent(session)||dirty||savePending)return;
+ session.rev=db.rev;
+ let rows;
+ try{rows=await call('history',{id:session.id,rev:session.rev})}
+ catch(e){if(!isHistoryCurrent(session))return;throw e}
+ if(!isHistoryCurrent(session)||dirty||savePending||$('.modal'))return;
+ if(rows.some(o=>o.id!==session.id))throw Error('历史记录与当前文章不匹配，已停止恢复。');
+ versions=rows;
+ renderHistory(session)
+}
+function renderHistory(session){
+ show('历史版本',versions.length?versions.map((o,i)=>`<div class="hist"><div><b>${esc(o.title||'未命名')}</b><small>${fmt(o.updated)}</small><p>${esc(truncate(readText(o.html),80))}</p></div>${btn('compareVersion:'+i,'对比','','subtle')}${btn('version:'+i,'恢复')}</div>`).join(''):empty('还没有旧版本','编辑时会定期保留历史。手动保存可创建还原点。','','History'),'','versionHistory');
+ session.modal=$('.versionHistory')
+}
+// Only escaped text reaches the comparison panel. Retain link destinations
+// and image descriptions so that editing an address is visible too.
+function historyText(source){
+ const template=document.createElement('template');
+ template.innerHTML=source;
+ for(const el of template.content.querySelectorAll('p,h1,h2,h3,h4,li,blockquote,pre,br,hr,img,a')){
+  if(el.tagName==='A')el.append(' 〈'+(el.getAttribute('href')||'')+'〉');
+  else if(el.tagName==='IMG')el.replaceWith('\n〔图片 · '+(el.alt||'无说明')+' · '+(el.getAttribute('src')||'').split('/').pop()+'〕\n');
+  else el.after('\n')
+ }
+ return template.content.textContent.trim()
+}
+function compareVersion(index){
+ const session=historySession,entry=versions[index];
+ if(!isHistoryCurrent(session)||session.modal!==$('.versionHistory')||!session.modal||entry?.id!==current.id||dirty||savePending)
+  throw Error('文章已变化，请重新打开历史版本。');
+ const fields=[['title','标题'],['summary','摘要'],['tags','标签'],['category','分类'],['date','文章日期'],['cover','封面'],['coverAlt','封面说明'],['html','正文']];
+ const value=(item,k)=>k==='html'?historyText(item.html):k==='tags'?item.tags.join('、'):item[k]||'';
+ const cell=(key,text,changed)=>`<div class="revisionCell ${changed?'revisionChange':''}">${key==='cover'&&text?`<img alt="封面" src="${esc(text)}">`:''}${esc(text||'未填写')}</div>`;
+ let changes=0;
+ const rows=fields.map(([key,label])=>{
+  const a=value(current,key),b=value(entry,key),changed=a!==b||key==='html'&&current.html!==entry.html;
+  if(!changed&&key!=='title'&&key!=='html')return '';
+  if(changed)changes++;
+  return `<div class="revisionLabel">${label}${changed?`<small>${a===b?'格式有变化':'有变化'}</small>`:''}</div>${cell(key,a,changed)}${cell(key,b,changed)}`
+ }).join('');
+ const moment=d=>fmt(d)+':'+String(new Date(d).getSeconds()).padStart(2,'0');
+ const summary=changes?changes+' 项有变化':'所列内容一致';
+ show('对比历史版本',`<div class="revisionIntro">${summary}。恢复后存为草稿，保留当前文章网址。</div>
+ <div class="revisionGrid"><div class="revisionTitle">当前版本<small>${esc(moment(current.updated))}</small></div>
+ <div class="revisionTitle">历史版本<small>${esc(moment(entry.updated))}</small></div>${rows}</div>`,
+ btn('historyList','返回列表','ChevronLeft','clear')+'<span class="spacer"></span>'+btn('version:'+index,'恢复这个版本','RotateCcw','primary'),'versionHistory comparing');
+ session.modal=$('.versionHistory')
+}
+async function restoreVersion(index){
+ const session=historySession,entry=versions[index];
+ const valid=()=>isHistoryCurrent(session)&&!dirty&&!savePending&&session.modal&&session.modal===$('.versionHistory')&&
+  entry?.id===session.id&&entry===versions[index];
+ if(!valid())throw Error('文章已变化，请重新打开历史版本。');
+ const name=current.title||'未命名草稿';
+ if(!await ask('恢复这个版本？','《'+name+'》将恢复为 '+fmt(entry.updated)+' 的版本并存为草稿。当前内容会保留在历史里，文章网址不变。','恢复版本'))return;
+ if(!valid())throw Error('文章已变化，请重新打开历史版本。');
+ const post={...entry,status:'draft',slug:current.slug};
+ const saved=await busy('正在恢复文章…',()=>call('savePost',{post,manual:true,rev:session.rev}));
+ if(!valid())return;
+ db=saved;historySession=null;
+ await go('edit',pick(session.id));toast('已恢复历史版本')
 }
 async function preview(focus,production=false,style=null){
  if(!style)await flush();let p=focus||current?.id;
@@ -223,7 +387,10 @@ async function preview(focus,production=false,style=null){
  show(style?'试用 · '+themes[style.theme][0]:production?'发布版预览':'本地预览',`<div class="previewbar"><span>${btn('previewHome','网站首页','Globe','clear')}${res.path!=='/'?btn('previewPost','当前文章','FileText','clear'):''}</span><div class="seg">${btn('device:desktop','','Monitor','active','桌面预览')}${btn('device:phone','','Smartphone','','手机预览')}</div><small>${style?btn('useTheme:'+style.theme,'应用这个主题','Check','primary'):production?'仅含 '+res.count+' 篇可发布文章，未上线':'可能包含草稿和示例，未上线'}</small></div><div class="frame"><iframe title="本地预览" sandbox="allow-scripts" src="astrodesk://preview${res.path}?v=${Date.now()}"></iframe></div>`,'','preview');
 }
 async function mediaList(where){
- library=await call('listMedia');
+ const parent=$(where),items=await call('listMedia');
+ if(!parent||parent!==$(where))return;
+ library=items;
+ if(editor)for(const item of items)editorMedia.add(item.src);
  html(where,library.length?`<div class="library">${library.map((m,i)=>`<button class="asset" data-do="asset:${i}"><img loading="lazy" src="${m.src}" alt="素材 ${i+1}"><small>${m.src.includes('scene')?'内置插画':'本地图片'}　${size(m.bytes)}</small></button>`).join('')}</div>`:empty('添加第一张图片','导入后可用于封面、文章和头像。','','Picture'))
 }
 async function media(){head('素材库',btn('import','导入图片','Plus','primary'));html('#body',`<div class="content">${section('本地图片','导入后自动压缩并移除拍摄位置等元数据，原图保持不变。支持 GIF 和 WebP 动图，最多 300 帧，合计不超过 4800 万像素。只有引用的图片会随站点发布。')}<div id="mediaList"></div></div>`);await mediaList('#mediaList')}
@@ -233,7 +400,8 @@ async function choose(type){
 }
 function useImage(src){
  const target=mediaFor;close();
- if(target==='cover'){current.cover=src;renderCover();changed()}
+ if(editor)editorMedia.add(src);
+ if(target==='cover')setCover(src);
  else if(target==='avatar'){avatar=src;renderAvatar();settingDirty=true}
  else if(target==='body'){editor.chain().focus().setImage({src,alt:''}).run()}
  else show('素材预览',`<img class="fullimg" src="${esc(src)}">`,btn('close','完成'),'picker');
@@ -244,11 +412,62 @@ async function importImages(){
  if(mediaFor&&imported.length===1)useImage(imported[0]);else await mediaList(mediaFor?'#pickList':'#mediaList');
  toast('已导入 '+imported.length+' 张图片')
 }
-async function addFile(f){
- if(!f.type.startsWith('image/')||f.size>24000000)throw Error('请粘贴小于 24 MB 的图片。');
- const active=current.id;
- const src=await busy('正在插入图片…',async()=>{const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(f)});return call('importImage',{data})});
- if(current?.id===active)editor.chain().focus().setImage({src,alt:''}).run()
+let editorMedia,editorMediaReady;
+function clipboardImage(raw,known){
+ const src=(raw||'').replace(/^astrodesk:\/\/app(?=\/media\/)/,'');
+ return /^\/media\/(?:[a-f0-9]{28}|scene[123])\.(?:webp|png|jpg)$/.test(src)&&known.has(src)?src:''
+}
+function clipboardHTML(source,known){
+ if(!/<(?:img|source)\b/i.test(source))return {content:source,skipped:0};
+ // Template contents are inert. Never attach a clipboard image with its
+ // original URL or srcset to the active document.
+ const template=document.createElement('template');template.innerHTML=source;
+ let skipped=0;
+ for(const item of template.content.querySelectorAll('source'))item.remove();
+ for(const img of template.content.querySelectorAll('img')){
+  const src=clipboardImage(img.getAttribute('src'),known);
+  if(!src){img.remove();skipped++;continue}
+  for(const attr of img.getAttributeNames())if(!['alt','title','data-pm-slice'].includes(attr))img.removeAttribute(attr);
+  img.setAttribute('src',src)
+ }
+ return {content:template.innerHTML,skipped}
+}
+function insertClipboard(data,slice,skipped){
+ const images=Array.from(data?.files||[]).filter(f=>f.type.startsWith('image/'));
+ if(!images.length&&!skipped)return false;
+ let hasImage=false;
+ slice?.content.descendants(node=>{if(node.type.name==='image')hasImage=true});
+ const hasText=!!slice?.content.textBetween(0,slice.content.size).trim();
+ // WebKit can expose both HTML and a duplicate image file. Let the editor
+ // insert the original rich slice, including its text and image positions.
+ if(images.length&&!hasImage&&!hasText){
+  addFiles(images).catch(error);return true
+ }
+ if(skipped)toast('有 '+skipped+' 张图片不在本站素材库，已跳过。请从 Mac 导入后再插入。',true);
+ else if(images.length&&!hasImage)toast('已保留粘贴的文字，请单独插入图片。',true);
+ // An image-only unsupported paste must not replace the current selection.
+ return !hasText&&!hasImage
+}
+async function addFiles(files){
+ if(files.some(f=>f.size>24000000))throw Error('请粘贴每张不超过 24 MB 的图片。');
+ const active=editor,v=version;
+ const nodes=await busy('正在插入图片…',async()=>{
+  const result=[];
+  for(const f of files){
+   const data=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);
+    reader.onerror=()=>reject(Error('无法读取图片，请通过素材库导入。'));reader.readAsDataURL(f)
+   });
+   const src=await call('importImage',{data});
+   if(editor!==active)return [];
+   editorMedia.add(src);
+   result.push({type:'image',attrs:{src,alt:''}})
+  }
+  return result
+ });
+ if(editor!==active||active?.isDestroyed)return;
+ if(version!==v)throw Error('文章已变化，图片已放入素材库，请重新选择插入位置。');
+ active.chain().focus().insertContent(nodes).run()
 }
 
 let avatar='',appearance={},ephemeral={gh:'',cf:''},publishedMessage={},cfURL='';
@@ -289,7 +508,7 @@ async function saveSettings(){
  return saveForm('saveSite',base=>{
   const site={...base.site};
   if(page==='settings'){
-   if(!$('#email').validity.valid)throw Error('请填写正确的联系邮箱或留空。');
+   if(!$('#email').validity.valid||(val('email').trim()&&!validContact(val('email').trim())))throw Error('请填写正确的联系邮箱或留空。');
    if(!val('siteTitle').trim())throw Error('请给博客起一个名字。');
    Object.assign(site,{title:val('siteTitle'),author:val('author'),about:val('about'),subtitle:val('subtitle'),email:val('email'),url:val('url'),avatar});
   }else Object.assign(site,appearance,{showTags:$('#showTags').checked,showDate:$('#showDate').checked});
@@ -316,7 +535,7 @@ function syncThemes(){
 const pagesURL={cf:'https://dash.cloudflare.com/profile/api-tokens',gh:'https://github.com/settings/personal-access-tokens/new',cfHelp:'https://developers.cloudflare.com/pages/configuration/custom-domains/',ghHelp:'https://docs.github.com/zh/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens',cfPanel:'https://dash.cloudflare.com/',ghPanel:'https://github.com/new',astro:'https://docs.astro.build/zh-cn/getting-started/'};
 const tabTitles={cf:'Cloudflare',gh:'GitHub',ssh:'服务器',domain:'自定义域名',log:'操作记录'};
 let repos=[];
-const ops={ghList:'获取仓库列表',ghTest:'测试连接',ghCreate:'创建私有仓库',ghPush:'同步到 GitHub',cfTest:'连接并获取项目',cfCreate:'创建项目',cfDeploy:'发布到 Cloudflare',cfDomain:'绑定域名',cfDNS:'添加 CNAME',cfCheck:'检查状态',sshTest:'测试连接',sshPush:'上传到服务器'};
+const ops={ghList:'获取仓库列表',ghTest:'测试连接',ghCreate:'创建私有仓库',ghPush:'同步到 GitHub',cfTest:'连接并获取项目',cfCreate:'创建项目',cfDeploy:'发布到 Cloudflare',cfVerify:'重新核验',cfDomain:'绑定域名',cfDNS:'添加 CNAME',cfCheck:'检查状态',sshTest:'测试连接',sshPush:'上传到服务器'};
 const service=()=>connTab==='domain'?'cf':connTab;
 const services=(a,icon,primary=false)=>btn('remote:'+a,ops[a],icon,primary?'primary':'');
 const divider=()=>'<div class="divider"></div>';
@@ -324,9 +543,38 @@ function tokenControl(k){
  return `<div class="token">${input('token',tabTitles[k]+' 访问令牌',ephemeral[k],tokens[k]?'已存入 Mac 钥匙串，留空使用':'在这里粘贴令牌','','type="password" autocomplete="off" spellcheck="false"')}
  <div class="row wrap">${btn('web:'+k,'获取令牌','ArrowUpRight','link')}${btn('store','存入钥匙串','KeyRound','clear')}${tokens[k]?btn('forget','忘记令牌','','clear redtext'):''}</div></div>`;
 }
+function deploymentPanel(c){
+ const waiting=pendingDeployment(db,c);
+ if(!waiting)return '';
+ if(!waiting.deploymentId)return hint('旧版未保存此次部署的编号。请先在 Pages 控制台核对上线状态。','Info');
+ return hint('上次部署仍待确认（'+fmt(waiting.time)+'）。重新核验只会查询原部署，不会再次上传。','RefreshCw')
+}
+function deployButton(c){
+ return pendingDeployment(db,c)?.deploymentId
+  ?services('cfVerify','RefreshCw',true):services('cfDeploy','CloudUpload',true)
+}
+function publicationHistory(){
+ const recent=db.publishLog||[];
+ const older=(db.publishTargets||[]).filter(l=>l.pending&&l.deploymentId&&
+  !recent.some(r=>r.deploymentId===l.deploymentId&&r.target===l.target&&r.accountId===l.accountId));
+ return [...recent,...older]
+}
+function publicationRow(l){
+ const current=db.connections.cf;
+ const selected=l.action==='cfDeploy'&&l.target===current.project&&l.accountId===current.accountId;
+ const result=l.failed?'未上线':l.pending?'待确认':l.action==='cfDeploy'?'已上线':l.action==='ghPush'?'源码已同步':'';
+ const withdrawal=l.withdrawn?.length?'　'+(l.pending||l.failed?'计划撤下 ':'撤下 ')+l.withdrawn.length+' 个网址':'';
+ const status=l.pending&&l.deploymentId?'　请在 Cloudflare 页核验此项目':l.pending?'　请在 Pages 控制台核对':'';
+ const link=l.pending&&l.deploymentId&&selected?btn('tab:cf','去核验','RefreshCw'):
+  l.url?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink'):'';
+ return '<div class="hist"><div><b>'+esc(ops[l.action])+' · '+esc(l.target)+'</b><small>'+fmt(l.time)+'　'+(l.ids?.length||0)+' 篇'+withdrawal+(result?'　'+result:'')+status+'</small></div>'+link+'</div>'
+}
 function renderConnection(){
  const k=service(),v=db.connections[k],t=connTab;
- if(t==='log')return pane('远端操作记录',db.publishLog.length?db.publishLog.map(l=>`<div class="hist"><div><b>${esc(ops[l.action])} · ${esc(l.target)}</b><small>${fmt(l.time)}　${l.ids.length} 篇${l.withdrawn?.length?'　撤下 '+l.withdrawn.length+' 个网址':''}${l.pending?'　上线状态待确认':''}</small></div>${l.url?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink'):''}</div>`).join(''):empty('没有提交记录','本机完成的站点同步与发布提交会显示在这里。','','History'),'History');
+ if(t==='log'){
+  const items=publicationHistory();
+  return pane('远端操作记录',items.length?items.map(publicationRow).join(''):empty('没有提交记录','本机完成的站点同步与发布提交会显示在这里。','','History'),'History');
+ }
  const gh=t==='gh',cf=t==='cf',domain=t==='domain';
  let fields='',links='',buttons='',desc='',title='',guide='';
  if(cf||domain){
@@ -341,13 +589,14 @@ function renderConnection(){
    buttons=services('cfCheck','RefreshCw')+services('cfDomain','Link',true)+services('cfDNS','Plus');
    links=btn('setDomain','设为网站正式地址','Globe','link')+btn('web:cfHelp','域名指南','ArrowUpRight','link');
   }else{
-   buttons=services('cfTest','RefreshCw')+services('cfCreate','Plus')+services('cfDeploy','CloudUpload',true);
+   fields+='<div id="deploymentState">'+deploymentPanel(v)+'</div>';
+   buttons=services('cfTest','RefreshCw')+services('cfCreate','Plus')+'<span id="deployButton">'+deployButton(v)+'</span>';
    links=btn('tab:domain','绑定域名','Globe','link')+btn('web:cfPanel','打开控制台','ArrowUpRight','link')+btn('setDomain','使用 Pages 网址','Globe','link','',cfURL?'':'hidden');
   }
  }else if(gh){
   title='GitHub 源码仓库';desc='同步可独立构建的 Astro 源码。支持空仓库和由星笺管理的仓库，采用本机向远端单向同步。';
   guide='创建细粒度令牌，限定目标仓库，授予 Contents 读写。若需要新建仓库，还需创建仓库的权限。';
-  fields=`<div class="two">${input('owner','用户名或组织',v.owner,'默认使用登录账号')}${input('repo','仓库名称',v.repo,'my-blog')}</div>${input('branch','分支名称',v.branch,'默认分支','初次同步请使用空仓库，不要勾选添加 README。')}`;
+  fields=`<div class="two">${input('owner','用户名或组织',v.owner,'默认使用登录账号')}${input('repo','仓库名称',v.repo,'my-blog')}</div>${input('branch','分支名称',v.branch,'默认分支','初次同步请使用空仓库，不要勾选添加 README。留空时会查找并记住当前默认分支。')}`;
   if(repos.length)fields+=label('选择已有仓库',`<select id="chooseRepo"><option value="">按最近更新排序…</option>${repos.map((o,i)=>`<option value="${i}">${esc(o.owner+'/'+o.repo)} · ${o.private?'私有':'公开'}</option>`).join('')}</select>`);
   fields+=services('ghList','FolderOpen');
   buttons=services('ghTest','RefreshCw')+services('ghCreate','Plus')+services('ghPush','Upload',true);links=btn('web:ghHelp','令牌指南','ArrowUpRight','link')+btn('web:ghPanel','在 GitHub 创建仓库','ArrowUpRight','link');
@@ -360,7 +609,7 @@ function renderConnection(){
   buttons=services('sshTest','RefreshCw')+services('sshPush','Upload',true);
  }
  const channel=gh?'ghPush':cf?'cfDeploy':t==='ssh'?'sshPush':'';
- if(channel&&((channel==='sshPush'&&db.sftpState)||db.publishLog.some(e=>e.action===channel&&e.ids?.length))){
+ if(channel&&((channel==='sshPush'&&db.sftpState)||publicationList(db).some(e=>e.action===channel&&!e.failed&&e.ids?.length))){
   links+=btn('retire:'+channel,'核对待撤下的文章','ArchiveRestore','link')
  }
  const msg=publishedMessage[t];
@@ -375,12 +624,17 @@ function checklist(){
  ${hint('只有点下对应操作才会连接远端。令牌可选存入钥匙串，其他连接参数保存在本机。','Lock')}</div>`
 }
 function publish(){
- if(!cfURL)cfURL=projectAddress(db.connections.cf,{},projects,db.publishLog);
+ if(!cfURL)cfURL=projectAddress(db.connections.cf,{},projects,publicationList(db));
  head('发布与连接',btn('wizard','连接指南','HelpCircle','clear')+previewBtn()+btn('save','保存配置','Save'));
  html('#body',`<div class="content publishing"><div class="tabs">${Object.entries(tabTitles).map(([k,t])=>btn('tab:'+k,t,'','tab '+(connTab===k?'active':''))).join('')}</div><div class="publishgrid"><div id="account">${renderConnection()}</div>${checklist()}</div></div>`);
  $$('#account select').forEach(enhancePicker);
  function updateAddress(){
-  cfURL=projectAddress({accountId:val('accountId').trim(),project:val('project').trim()},{},projects,db.publishLog)
+  const selected={accountId:val('accountId').trim(),project:val('project').trim()};
+  cfURL=projectAddress(selected,{},projects,publicationList(db));
+  if(connTab==='cf'){
+   html('#deploymentState',deploymentPanel(selected));
+   html('#deployButton',deployButton(selected));
+  }
   const b=$('#account [data-do="setDomain"]');if(b&&connTab==='cf')b.hidden=!cfURL;
  }
  $('#account').oninput=e=>{
@@ -465,38 +719,52 @@ async function remote(action,retire=false){
   if(result.db)db=result.db;
   if(result.repos)repos=result.repos;if(result.projects)projects=result.projects.map(x=>({...x,accountId:result.accountId||p.accountId}));
   const c=db.connections[k];
-  if(k==='gh'){if(result.owner)c.owner=result.owner;if(result.branch&&(!c.branch||action==='ghCreate'))c.branch=result.branch}
+  let saveResolved=!result.db;
+  if(k==='gh'){
+   if(result.owner&&result.owner!==c.owner){c.owner=result.owner;saveResolved=true}
+   if(result.branch&&(!c.branch||action==='ghCreate')&&result.branch!==c.branch){c.branch=result.branch;saveResolved=true}
+  }
   if(k==='cf'){
    if(result.accountId)c.accountId=result.accountId;
    if(result.project)c.project=result.project;
    if(result.zoneId)c.zoneId=result.zoneId;
-   cfURL=projectAddress(c,result,projects,db.publishLog);
+   cfURL=projectAddress(c,result,projects,publicationList(db));
   }
-  if(!result.db)db=await busy('正在保存连接设置…',()=>call('saveConnections',{connections:db.connections,rev:db.rev}));
-  publishedMessage[t]={message:result.message,url:result.url};publish();toast(result.message);
+  if(saveResolved)db=await busy('正在保存连接设置…',()=>call('saveConnections',{connections:db.connections,rev:db.rev}));
+  publishedMessage[t]={message:result.message,url:result.failed||result.pending?'':result.url,error:result.failed||result.pending};publish();toast(result.message,!!result.failed);
  }catch(e){publishedMessage[t]={error:true,message:e.message};publish();error(e)}
  $('#account .result')?.scrollIntoView({block:'nearest'})
 }
 
 async function directory(action,extra={}){
+ const rev=db?.rev,site=workspaceID;
  const dir=await call('pickFolder');if(!dir)return;
- const path=await busy(action==='export'?'正在生成 Astro 源码与静态网页…':'正在保存到新文件…',()=>call(action,{...extra,dir}));
+ if(site!==workspaceID)throw Error('站点已切换，请重新选择要导出的内容。');
+ const path=await busy(action==='export'?'正在生成 Astro 源码与静态网页…':'正在保存到新文件…',()=>call(action,{...extra,dir,rev}));
  show('已保存到 Mac',`<p>${action==='export'?'astro 文件夹是完整源码，dist 文件夹可以直接部署到网站根目录。':action==='rescueDraft'?'已导出完整纯文本和含排版的 JSON，图片仍在本机素材库。请妥善保存，拆分后再保存文章。':'文件已保存在你选择的目录。'}</p><p class="path">${esc(path)}</p>`,btn('close','完成','','primary'));
 }
 function reviewBackup(path,info){
- chosenBackup={path,stamp:info.stamp,rev:db.rev};
+ chosenBackup={path,stamp:info.stamp,rev:db?.rev};
  show('恢复到哪里？',`<h3>${esc(info.title)}</h3><p>${info.posts} 篇文章（含最近删除 ${info.trash} 篇） · ${info.media} 张图片</p>
- ${hint('建议恢复到新站点。当前站点「'+db.site.title+'」将保留，可以随时切回。','ShieldCheck')}
+ ${info.bytes?hint('文件与图片检查通过 · '+size(info.bytes),'CheckCircle2'):''}
+ ${hint(db?'建议恢复到新站点。当前站点「'+db.site.title+'」将保留，可以随时切回。':'原资料库将保留。此次只会在新站点中恢复。','ShieldCheck')}
  <p>备份不含连接信息、密钥和发布记录。恢复后请核对文章及图片，线上网站不会改变。</p>`,
- btn('restoreHere','替换当前站点','','link redtext')+btn('close','取消')+btn('restoreNew','恢复到新站点','Plus','primary'));
+ (db?btn('restoreHere','替换当前站点','','link redtext'):'')+btn('close','取消')+btn('restoreNew','恢复到新站点','Plus','primary'));
 }
-function backups(){
+async function backups(){
  head('备份与恢复',btn('openData','打开数据文件夹','FolderOpen'));
  html('#body',`<div class="content narrow">
- ${pane('整站备份',btn('backup','创建备份','Download','primary'),'Database','保存所有文章、最近删除、示例、图片和博客设置，方便换电脑或恢复。备份为未加密的 JSON，不含连接配置、令牌和历史版本。')}
+ ${pane('整站备份','<div id="backupUsage" aria-live="polite"></div>'+btn('backup','检查并备份','Download','primary'),'Database','保存文章、最近删除、示例、图片和博客设置。先检查缺图与损坏的图片，再写入备份。未加密的 JSON 不含令牌、连接配置或历史版本。')}
  ${pane('恢复整站',btn('restore','选择星笺备份','ArchiveRestore'),'RotateCcw','先核对备份内容。建议恢复到独立的新站点，随时可以切回原站。')}
  ${pane('导出网站',btn('export','导出源码和静态网页','FileArchive'),'FileArchive','生成独立 Astro 工程和可直接上线的 dist 文件夹。示例与草稿不导出。单篇文章可在文章列表的更多菜单中导出 Markdown。')}
  ${hint('数据保存在 Mac 的「资源库 / Application Support / AstroDesk2」中。建议将备份另存到独立磁盘，妥善保管。','HardDrive')}</div>`)
+ try{
+  const b=await call('backupSize');
+  const used=Math.max(b.mediaBytes/b.maxMediaBytes,b.estimatedBytes/b.maxBytes);
+  const pct=Math.min(100,Math.ceil(used*100));
+  const mb=n=>(n/1e6).toFixed(1)+' MB';
+  html('#backupUsage',`<div class="usage ${used>=.9?'warn':''}"><div class="row"><b>${b.media} 张图片</b><span class="spacer"></span>预计备份 ${mb(b.estimatedBytes)}</div><progress max="100" value="${pct}" aria-label="备份容量使用比例"></progress><small>图片 ${mb(b.mediaBytes)} / ${mb(b.maxMediaBytes)}　·　备份上限 ${mb(b.maxBytes)}${used>=.9?'　请另存完整资料库副本。':''}</small></div>`)
+ }catch{html('#backupUsage',hint('暂时无法估算容量，请先保留完整资料库副本。','TriangleAlert'))}
 }
 function guide(){
  head('新手指南',btn('new','写第一篇文章','Plus','primary'));
@@ -507,6 +775,10 @@ function guide(){
  <div class="row">${btn('web:astro','Astro 官方文档','ExternalLink','link')}<span class="spacer"></span><small>星笺 ${esc(releaseInfo.version.replace(/-rc\./i,' RC'))}　·　Astro ${esc(releaseInfo.dependencies.astro)}</small></div></div>`)
 }
 async function flush(){
+ if(page==='ai'){
+  if(aiDisabling)await aiDisabling;
+  if(aiDirty)throw Error('AI 设置有更改。请点「保存设置」或「还原修改」后再离开。');
+ }
  if(page==='edit'){
   while(dirty||savePending){
    if(!current||editor?.isDestroyed)throw Error('文章尚未保存，请返回编辑器再试。');
@@ -548,7 +820,9 @@ async function action(a,el){
  const i=a.indexOf(':'),key=i<0?a:a.slice(0,i),arg=i<0?'':a.slice(i+1);
  if(preparing||closing||moving)return;
  if(confirmResolve){if(key==='yes'||key==='no')respond(key==='yes');return}
+ if(!db&&!['restore','restoreNew','close','openData','space','retryLoad'].includes(key))return;
  switch(key){
+  case 'retryLoad':return busy('正在重新打开资料库…',()=>start().catch(rescuePage));
   case 'go':return go(arg);
   case 'discard':if(settingDirty&&!await ask('还原修改？','放弃本页尚未保存的修改，恢复为上次保存的网站设置。','还原修改',true))return;settingDirty=false;return settings();
   case 'wizard':return wizard();
@@ -593,11 +867,12 @@ async function action(a,el){
   }
   case 'editorMore':return popup(el,[['exportPost','导出 Markdown','Download'],['rescue','导出未保存的全文','FileDown'],['go:publish','发布与连接','CloudUpload'],['go:guide','新手指南','BookOpen']]);
   case 'history':return history();
-  case 'version':{
-   if(!await ask('恢复这个版本？','当前版本会先存入历史。恢复的内容将存为草稿。','恢复版本'))return;
-   const o={...versions[Number(arg)],id:current.id,status:'draft',slug:current.slug};await go('edit',o);dirty=true;await savePost(true);toast('已恢复历史版本');return}
+  case 'compareVersion':return compareVersion(Number(arg));
+  case 'historyList':if(isHistoryCurrent(historySession)&&historySession.modal===$('.versionHistory'))renderHistory(historySession);return;
+  case 'version':return restoreVersion(Number(arg));
   case 'pick':return choose(arg);
-  case 'clearCover':current.cover='';renderCover();changed();return;
+  case 'clearCover':return setCover('');
+  case 'undoCover':if(previousCover)setCover(previousCover.src,true);return;
   case 'noavatar':avatar='';renderAvatar();settingDirty=true;return;
   case 'asset':return useImage(library[Number(arg)].src);
   case 'import':return importImages();
@@ -612,7 +887,7 @@ async function action(a,el){
   case 'remote':return remote(arg);
   case 'retire':return remote(arg,true);
   case 'setDomain':{
-   await saveConn();const domain=connTab==='domain'?db.connections.cf.domain:cfURL||projectAddress(db.connections.cf,{},projects,db.publishLog);
+   await saveConn();const domain=connTab==='domain'?db.connections.cf.domain:cfURL||projectAddress(db.connections.cf,{},projects,publicationList(db));
    if(!domain)throw Error('请先填写并确认域名。');
    if(!await ask('设为正式网址？','将把网站地址改为 https://'+domain+'，用于下次发布时生成站点地图和订阅链接。','设为正式网址'))return;
    db=await call('saveSite',{site:{...db.site,url:domain},rev:db.rev});publish();toast('已保存网站地址，请重新发布网站。');return}
@@ -630,7 +905,7 @@ async function action(a,el){
   case 'backup':return directory('backup');
   case 'restore':{
    const file=await call('pickBackup');if(!file)return;
-   const info=await busy('正在读取备份…',()=>call('previewBackup',{path:file,rev:db.rev}));
+   const info=await busy('正在核对备份与图片…',()=>call('previewBackup',{path:file,rev:db?.rev}));
    return reviewBackup(file,info)}
   case 'restoreNew':case 'restoreHere':{
    if(!chosenBackup)throw Error('请重新选择备份。');
@@ -659,17 +934,70 @@ document.addEventListener('keydown',e=>{
 });
 window.addEventListener('menu',e=>{if(!$('.modal')&&!preparing)action(e.detail==='settings'?'go:settings':e.detail).catch(error)});
 async function start(){
- 
- db=await call('load');setMode(db.mode||'auto');await go('home');tokens=await call('tokens').catch(()=>({}));
+ const identity=await call('workspaceID');
+ workspaceID=identity.id;
+ if(identity.missing){
+  if(!identity.retryID)throw Error('上次使用的站点暂时无法定位。');
+  db=await call('switchSpace',{id:identity.retryID});workspaceID=identity.retryID;
+ }else db=await call('load');
+ setMode(db.mode||'auto');await go('home');tokens=await call('tokens').catch(()=>({}));
 }
-const loaded=start();loaded.catch(e=>{html('#body',empty('暂时无法打开资料库',e.message,btn('openData','查看数据文件夹','FolderOpen')));error(e)})
+async function rescuePage(){
+ db=null;page='rescue';spaceInfo=null;
+ html('#sidebar',`<div class="brand"><img src="art/icon.png" width="44"><div><b>星笺</b><small>资料库恢复</small></div></div>`);
+ head('资料库恢复',btn('retryLoad','重新读取','RefreshCw'));
+ html('#body',`<div class="content narrow recovery">
+ ${section('暂时无法打开上次的站点','已停止编辑。可以先查看其他站点，或从备份恢复到独立的新站点。')}
+ ${hint('请保留原资料库，检查磁盘空间、文件权限和外部磁盘连接。','ShieldCheck')}
+ ${pane('从备份恢复',btn('restore','选择星笺备份','ArchiveRestore','primary'),'Database','核对文章和图片后只创建新站点，原文件不会被替换。')}
+ <div id="healthySites"></div>
+ <div class="row">${btn('openData','查看数据文件夹','FolderOpen','clear')}</div></div>`);
+ try{
+  const info=await call('workspaceList');
+  if(page!=='rescue')return;
+  const rows=info.items.map(s=>btn('space:'+s.id,s.title+' · '+s.posts+' 篇','Globe','subtle')).join('');
+  if(rows)html('#healthySites',pane('打开已有站点','<div class="row wrap">'+rows+'</div>','Globe'))
+ }catch{}
+}
+const loaded=start().catch(rescuePage);
 
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(mode==='auto')setMode('auto')});
 if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async()=>{
  const report=[];const check=(x,t)=>{if(!x)throw Error(t);report.push(t)};
  const shot=async name=>{$('#toast').className='';await wait(410);await call('capture',{name})};
  try{
- await loaded;setMode('light');sidebar();
+ await loaded;
+ const otherID='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ if(page==='rescue'){
+  check(!db&&$('#healthySites [data-do="space:'+otherID+'"]')&&$('[data-do="restore"]'),'damaged library offers healthy sites and backup');
+  await shot('rescue');
+  reviewBackup('example.json',{title:'完整备份',posts:5,trash:1,media:3,stamp:'example'});
+  check(!$('#overlay [data-do="restoreHere"]')&&!!$('#overlay [data-do="restoreNew"]'),'no destructive restore from rescue');close();
+  await action('restore');
+  if(chosenBackup){
+   check(!!$('#overlay [data-do="restoreNew"]')&&!$('#overlay [data-do="restoreHere"]'),'real verified backup preview in rescue');
+   await action('restoreNew');
+   check(db.site.title==='原样恢复'&&db.posts.length===3&&workspaceID!==otherID&&workspaceID!=='main'&&page==='home','recover verified library as new site');
+   check(!(await call('aiLoad')).enabled&&!(await call('load')).connections.gh.repo,'recovered site has no service bindings');
+  }
+  await action('space:'+otherID);
+  check(workspaceID===otherID&&db.workspaceID===otherID&&db.site.title==='模拟乙站'&&page==='home','opened healthy site');
+  await call('testDone',{ok:true,report});return
+ }
+ if(db.site.title==='RC5-Fault'){
+  let refused=false;
+  try{await window.webkit.messageHandlers.bridge.postMessage({action:'load',workspace:otherID,payload:{}})}catch{refused=true}
+  check(refused,'reject wrong workspace at native boundary');
+  await action('spaces');
+  let reason='';
+  try{await action('space:'+otherID)}catch(e){reason=e.message}
+  check(reason.includes('已保留原站点')&&workspaceID==='main'&&db.workspaceID==='main'&&(await call('workspaceID')).id==='main','failed switch stays in original site');
+  close();await action('new');$('#postTitle').value='RC5-A-only';
+  editor.commands.setContent('<p>甲站新稿</p>');await savePost(true);
+  check((await call('load')).posts.some(o=>o.title==='RC5-A-only'),'new draft goes to original site');
+  await call('testDone',{ok:true,report});return
+ }
+ setMode('light');sidebar();
  check($('.banner')&&document.querySelectorAll('.entry').length===3,'initial articles');await shot('home');
  for(const kind of ['wheat','bamboo']){
     await action('mode:'+kind);check(document.body.dataset.theme===kind&&(await call('load')).mode===kind&&db.site.theme==='ink','local appearance independent of blog '+kind);
@@ -760,7 +1088,15 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  $('#postTitle').value='写在新一年的第一天';changed();await wait(1400);await flush();check(pick(current.id)?.title==='写在新一年的第一天','autosave');
  editor.commands.setContent('<p>清晨推开窗，远处的山刚刚露出轮廓。今天，想把生活里这些细小的发现记下来。</p><h2>在湖边散步</h2><p>风很轻。沿着湖岸向前走，水面上有一条细长的光。</p>');
  await action('pick:cover');useImage('/media/scene1.webp');await savePost(true);
- await action('format:image');useImage('/media/scene1.webp');await savePost(true);await action('history');check(versions.length>0,'history');close();
+ await action('format:image');useImage('/media/scene1.webp');await savePost(true);await action('history');check(versions.length>0,'history');
+ await action('compareVersion:0');
+ check($('.comparing .revisionChange')&&$('.revisionGrid').textContent.includes('在湖边散步'),'version comparison includes changes');
+ const comparison=$('.revisionGrid').textContent;
+ check(comparison.includes('\n在湖边散步')&&!comparison.includes('\\n'),'history paragraphs render as separate lines');
+ await shot('versions');
+ const cancelRestore=action('version:0');respond(false);await cancelRestore;
+ check($('.versionHistory.comparing')&&current.status==='draft','cancelling restoration retains comparison');
+ await action('historyList');check($('.versionHistory .hist'),'back to versions');close();
  const id=current.id;check(pick(id).html.includes('img'),'inline image');await shot('editor');await action('mode:bamboo');await shot('editor-bamboo');await action('mode:wheat');await shot('editor-wheat');await action('mode:light');
  let photo;editor.state.doc.descendants((node,pos)=>{if(node.type.name==='image')photo=pos});editor.commands.setNodeSelection(photo);let rejected=false;try{await assist()}catch(e){rejected=e.message.includes('所选区域没有文字')}check(rejected&&!$('#aiExcerpt'),'image-only selection never falls back to full article');
  editor.commands.setTextSelection({from:1,to:6});await assist();check(val('aiExcerpt')==='清晨推开窗','selection sends only specified text');close();editor.commands.setTextSelection(1);await action('assist');check($('#aiExcerpt')&&!$('#includeTitle').checked,'AI consent sheet');await shot('consent');close();
@@ -796,7 +1132,34 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  row.click();check(val('linkURL')==='/posts/'+first.slug+'/','local URL selected');
  await action('applyLink');await savePost(true);
  check(pick(newId).html.includes('href="/posts/'+first.slug+'/"')&&pick(newId).tags[0]===tag,'link and complete emoji saved through native bridge');
- await go('guide');check($('#body').textContent.includes('2.0.1 RC4'),'release version');
+ await editorMediaReady;
+ editor.commands.setTextSelection(editor.state.doc.content.size-1);
+ editor.view.pasteHTML('<p>粘贴前段</p><img src="/media/scene2.webp" alt="山景"><p>粘贴后段</p><img src="https://external.invalid/remote.jpg">');
+ const mixed=editor.getHTML();
+ check(mixed.includes('粘贴前段')&&mixed.includes('粘贴后段')&&mixed.includes('scene2.webp')&&!mixed.includes('external.invalid'),'mixed clipboard keeps text and known image only');
+ setCover('/media/scene1.webp');inputValue($('#coverAlt'),'原图说明');setCover('/media/scene2.webp');
+ check(!val('coverAlt'),'replace cover clears description');await action('undoCover');
+ check(current.cover==='/media/scene1.webp'&&val('coverAlt')==='原图说明','undo restores cover and description');
+ const oldSlug=current.slug;$('#slug').focus();inputValue($('#slug'),'by-the');await wait(1200);await savePost(false);
+ check(pick(newId).slug===oldSlug&&val('slug')==='by-the'&&pick(newId).html.includes('scene2.webp'),'autosave while typing slug preserves committed URL');
+ inputValue($('#slug'),'by-the-lake-rc5');$('#slug').blur();await savePost(false);
+ check(pick(newId).slug==='by-the-lake-rc5','blur commits complete URL');
+ $('#slug').focus();inputValue($('#slug'),first.slug);$('#slug').blur();await savePost(true);
+ check(pick(newId).slug==='by-the-lake-rc5'&&val('slug')==='by-the-lake-rc5','duplicate URL reverts to committed value');
+ const holds=Array.from({length:3},()=>call('load')),stale=action('history');
+ await wait(20);await go('home');await action('edit:'+id);await stale;await Promise.all(holds);
+ check(!$('.versionHistory')&&current.id===id&&editor.getHTML().includes('在湖边'),'ignore delayed history after switching posts');
+ await go('ai');check($('#apiEnabled').checked,'AI enabled for isolated mock site');
+ const oldModel=val('providerModel'),delayed=aiFields().then(()=>false,e=>e.message.includes('配置已改变'));
+ inputValue($('#providerModel'),'new-model');
+ check(await delayed,'stale service validation discarded');
+ let blocked=false;try{await go('home')}catch(e){blocked=e.message.includes('AI 设置')}
+ check(blocked&&page==='ai'&&!$('#revertAI').hidden,'edits cannot silently disappear');
+ inputValue($('#providerModel'),oldModel);$('#apiEnabled').click();await go('home');
+ check(!(await call('aiLoad')).enabled,'powering AI off survives immediate navigation');
+ await go('backup');check(!!$('#backupUsage progress')&&!$('#backupUsage').textContent.includes('NaN'),'backup capacity loaded');
+ await shot('backup-capacity');
+ await go('guide');check($('#body').textContent.includes('2.0.1 RC5'),'release version');
  await go('backup');reviewBackup('example.json',{title:'恢复预览',posts:5,trash:1,media:3,stamp:'example'});
  check(!!$('#overlay .primary[data-do="restoreNew"]')&&$('.modalbody').textContent.includes('3 张图片'),'default to restore in a new space');
  await shot('restore-review');
@@ -919,6 +1282,7 @@ async function detail(id,refresh=false){
  if(o.free&&o.cover)paletteColors=await call('palette',{cover:o.cover}).catch(()=>[]);
  const out=(url,name)=>url?btn('visit:'+encodeURIComponent(url),name,'ArrowUpRight','link',new URL(url).hostname):'';
  show(o.name,`<div class="dcover">${catalogArt(o)}</div><div class="row by"><span>${esc(o.author)}　·　${esc(o.price)}</span><span class="spacer"></span>${heart(o)}</div>
+ ${o.cachedAt?`<small class="muted">详情获取于 ${esc(fmt(o.cachedAt))}</small>`:''}
  ${o.description?`<p class="gdesc">${esc(o.description)}</p>`:''}
  ${o.message?hint(o.message):''}
  <div class="row wrap gurls">${out(o.url,'官方详情')+out(o.preview,'作者演示')+out(o.repo,'源码')}</div>
@@ -944,12 +1308,15 @@ async function spacesDialog(){
  (spaceInfo.legacy?btn('legacy','从星笺 1 导入','ArchiveRestore'):'')+btn('newSpace','新建站点','Plus','primary'),'spaces')
 }
 async function switchSpace(id){
- if(spaceInfo?.current===id){close();return}
- await flush();
+ if(db&&workspaceID===id){close();return}
  await busy('正在切换独立资料库…',async()=>{
-  await call('switchSpace',{id});ephemeral={gh:'',cf:''};tokens={};clearAIState();catalogQuery={q:'',page:1,price:'all',category:'blog'};
+  if(db)await flush();
+  const loadedSite=await call('switchSpace',{id});
+  workspaceID=id;db=loadedSite;spaceInfo=null;
+  clearTimeout(saveTimer);editor?.destroy();editor=null;current=null;page='home';
+  ephemeral={gh:'',cf:''};tokens={};clearAIState();catalogQuery={q:'',page:1,price:'all',category:'blog'};
   projects=[];cfURL='';repos=[];publishedMessage={};connTab='cf';favorites=[];library=[];versions=[];gPreview=null;gDetail=null;catalogOnline=false;cachedRows=[];gtab='mine';catalogSerial++;
-  db=await call('load');tokens=await call('tokens').catch(()=>({}));setMode(db.mode||'auto');settingDirty=false;connDirty=false;dirty=false;filter='all';q='';
+  tokens=await call('tokens').catch(()=>({}));setMode(db.mode||'auto');settingDirty=false;connDirty=false;dirty=false;filter='all';q='';
   await go('home')
  });
  toast('已切换到 '+db.site.title)
@@ -977,18 +1344,27 @@ function shareCard(){
 }
 
 let apiConfig=null,apiTemp=null,aiSession=null,apiModels=[],aiSuggestion=null,aiReturn=null,aiStored=false;
-function clearAIState(){apiTemp=null;apiConfig=null;aiSession=null;previousAI=null;aiReturn=null;apiModels=[];aiSuggestion=null;aiStored=false}
+let aiDirty=false,aiDisabling=null,aiRevision=0;
+function markAI(value=true){
+ aiRevision++;aiDirty=value;
+ const b=$('#revertAI');if(b)b.hidden=!value;
+ html('#aiStatus',value?'有修改，保存后生效':apiConfig?.enabled?'已启用 · 发送前仍需确认':'已关闭 · 未发送内容')
+}
+function clearAIState(){aiRevision++;aiDirty=false;apiTemp=null;apiConfig=null;aiSession=null;previousAI=null;aiReturn=null;apiModels=[];aiSuggestion=null;aiStored=false}
 const servicesAI=[['DeepSeek','https://api.deepseek.com'],['通义百炼','https://dashscope.aliyuncs.com/compatible-mode/v1'],['OpenAI','https://api.openai.com/v1'],['自定义兼容接口','']];
 const pickDefault=base=>servicesAI.findIndex(x=>x[1]===base);
 const localAI=base=>{try{return ['localhost','127.0.0.1','[::1]'].includes(new URL(base).hostname)}catch{return false}};
 async function aiPage(){
- apiConfig=await call('aiLoad');if(page!=='ai')return;
+ const rev=++aiRevision;
+ const loadedConfig=await call('aiLoad');
+ if(page!=='ai'||rev!==aiRevision)return;
+ apiConfig=loadedConfig;
  aiStored=apiConfig.baseURL?await call('aiHas',{baseURL:apiConfig.baseURL}).catch(()=>false):false;
  const cfg=apiConfig;
- head('AI 服务',(aiReturn?btn('returnEditor','返回文章','ChevronLeft','clear'):'')+btn('apiGuide','连接说明','HelpCircle','clear')+btn('save','保存设置','Check','primary'));
+ head('AI 服务',(aiReturn?btn('returnEditor','返回文章','ChevronLeft','clear'):'')+btn('apiGuide','连接说明','HelpCircle','clear')+btn('revertAI','还原修改','RotateCcw','clear','','id="revertAI" hidden')+btn('save','保存设置','Check','primary'));
  const index=cfg.baseURL?pickDefault(cfg.baseURL):0;
  html('#body',`<div class="content narrow aipage">
- <div class="ailead"><div class="gradicon">${ic('Sparkles',25)}</div><div><h2>写作助手</h2><p>提取摘要、整理分类与标签，也可以换个标题。</p></div><span class="spacer"></span>${check('apiEnabled','启用 API',cfg.enabled)}</div>
+ <div class="ailead"><div class="gradicon">${ic('Sparkles',25)}</div><div><h2>写作助手</h2><p id="aiStatus" aria-live="polite"></p></div><span class="spacer"></span>${check('apiEnabled','启用 API',cfg.enabled)}</div>
  ${pane('连接服务',`<div class="two">${label('服务商',`<select id="providerName">${servicesAI.map(([n],i)=>`<option value="${i}" ${i===(index<0?3:index)?'selected':''}>${n}</option>`).join('')}</select>`)}
  ${input('providerBase','API 基础地址',cfg.baseURL||servicesAI[0][1],'https://example.com/v1','','spellcheck="false" autocapitalize="off"')}
  </div>
@@ -1000,13 +1376,27 @@ async function aiPage(){
 
  </div>`);
  if(apiTemp?.baseURL===cfg.baseURL)$('#providerKey').value=apiTemp.token;
- const changeURL=()=>{apiTemp=null;$('#providerKey').value='';$('#providerModel').value='';apiModels=[];aiStored=false;html('#apiSelect','');html('#testStatus','请确认服务地址后再填入对应密钥。');showKeys()};
+ const changeURL=()=>{markAI();$('#providerKey').value='';$('#providerModel').value='';apiModels=[];aiStored=false;html('#apiSelect','');html('#testStatus','请确认服务地址后再填入对应密钥。');showKeys()};
  const syncProvider=enhancePicker($('#providerName'));
  $('#providerName').onchange=e=>{$('#providerBase').value=servicesAI[+e.target.value][1];changeURL();if(!val('providerBase'))$('#providerBase').focus();findKeys().catch(()=>{})};
  $('#providerBase').oninput=()=>{changeURL();const n=pickDefault(val('providerBase').trim());$('#providerName').value=String(n<0?3:n);syncProvider()};
  $('#providerBase').onblur=()=>findKeys().catch(()=>{});
- $('#providerKey').oninput=()=>{apiTemp=null};
- showKeys();
+ $('#providerKey').oninput=()=>markAI();
+ $('#providerModel').oninput=()=>markAI();
+ $('#apiEnabled').onchange=()=>{
+  const toggle=$('#apiEnabled');
+  if(toggle.checked){markAI();return}
+  // Powering off does not validate or implicitly enable an edited service.
+  apiTemp=null;$('#providerKey').value='';
+  const changed=val('providerBase').trim()!==(apiConfig.baseURL||servicesAI[0][1])||val('providerModel').trim()!==apiConfig.model;
+  markAI(changed);
+  if(!apiConfig.enabled)return;
+  toggle.disabled=true;
+  aiDisabling=call('aiDisable').then(saved=>{
+   apiConfig=saved;markAI(aiDirty);toast('AI 已关闭，未发送内容。')
+  }).catch(e=>{toggle.checked=true;markAI(true);error(e)}).finally(()=>{toggle.disabled=false;aiDisabling=null});
+ };
+ markAI(false);showKeys();
 }
 function showKeys(){
  if(!$('#providerKey'))return;
@@ -1019,49 +1409,78 @@ async function findKeys(){
  const stored=await call('aiHas',{baseURL}).catch(()=>false);
  if(page==='ai'&&input===val('providerBase')){aiStored=stored;showKeys()}
 }
-async function aiFields(){
- const {baseURL}=await call('aiValidate',{baseURL:val('providerBase')});
- return {baseURL,model:val('providerModel').trim(),token:val('providerKey').trim()}
+// Read the complete form before the first asynchronous validation. A
+// response may only be used with the same editor, site and credentials.
+async function aiFields(allowBlank=false){
+ const revision=aiRevision,site=workspaceID,field=$('#providerBase');
+ const raw=val('providerBase'),model=val('providerModel').trim(),token=val('providerKey').trim(),enabled=$('#apiEnabled').checked;
+ const verify=()=>{
+  if(page!=='ai'||revision!==aiRevision||site!==workspaceID||field!==$('#providerBase')||
+     raw!==val('providerBase')||model!==val('providerModel').trim()||token!==val('providerKey').trim()||
+     enabled!==$('#apiEnabled').checked||moving||closing||aiDisabling)
+   throw Error('AI 服务配置已改变，请核对当前地址和模型后再试。')
+ };
+ const {baseURL}=allowBlank&&!enabled&&!raw.trim()?{baseURL:''}:await call('aiValidate',{baseURL:raw});
+ verify();
+ return {baseURL,model,token,enabled,verify}
 }
 async function manageKey(remove){
- const {baseURL,token}=await aiFields();if(!remove&&!token)throw Error('请先填入此地址对应的 API 密钥。');
+ const {baseURL,token,verify}=await aiFields();if(!remove&&!token)throw Error('请先填入此地址对应的 API 密钥。');
  if(!await ask(remove?'移除已保存的密钥？':'保存到 Mac 钥匙串？',`站点「${db.site.title}」\n${baseURL}\n\n${remove?'仅移除星笺为此站点和地址保存的密钥，服务商处仍然有效。':'只在这个站点和地址下使用。若已经保存过，会替换之前的密钥。'}`,remove?'移除密钥':'确认保存',remove))return;
- await call(remove?'forgetToken':'storeToken',{service:'ai',baseURL,token});apiTemp=null;$('#providerKey').value='';await findKeys();toast(remove?'已移除钥匙串记录':'已保存密钥，请再保存服务设置。')
+ verify();
+ await busy('正在更新钥匙串…',()=>call(remove?'forgetToken':'storeToken',{service:'ai',baseURL,token}));apiTemp=null;$('#providerKey').value='';await findKeys();toast(remove?'已移除钥匙串记录':'已保存密钥，请再保存服务设置。')
 }
 async function saveAI(){
- const enabled=$('#apiEnabled').checked;
- const v=!enabled&&!val('providerBase').trim()?{baseURL:'',model:'',token:''}:await aiFields();
- if(enabled&&!v.token&&!localAI(v.baseURL)&&!await call('aiHas',{baseURL:v.baseURL}))throw Error('此服务还没有密钥，请先填写。');
- apiConfig=await call('aiSave',{baseURL:v.baseURL,model:v.model,enabled});
- apiTemp=enabled&&v.token?{baseURL:v.baseURL,token:v.token}:null;
- if(!enabled)$('#providerKey').value='';
- toast(!enabled?'AI 已关闭，未发送内容。':v.token?'服务已启用。密钥仅在本次会话中有效。':'已保存 AI 服务设置。')
+ if(aiDisabling)await aiDisabling;
+ const v=await aiFields(true),{enabled,baseURL,model,token}=v;
+ if(enabled&&!token&&!localAI(baseURL)&&!await call('aiHas',{baseURL}))throw Error('此服务还没有密钥，请先填写。');
+ v.verify();
+ const panel=$('.aipage');
+ panel.inert=true;
+ try{
+  apiConfig=await busy('正在保存服务设置…',()=>call('aiSave',{baseURL,model,enabled}));
+  apiTemp=enabled&&token?{baseURL,token}:null;
+  $('#providerBase').value=apiConfig.baseURL||servicesAI[0][1];
+  $('#providerModel').value=apiConfig.model;
+  if(!enabled)$('#providerKey').value='';
+  markAI(false);
+  toast(!enabled?'AI 已关闭，未发送内容。':token?'服务已启用。密钥仅在本次会话中有效。':'已保存 AI 服务设置。')
+ }finally{panel.inert=false}
 }
 async function modelList(){
  const v=await aiFields();
  if(!v.token&&!localAI(v.baseURL)&&!await call('aiHas',{baseURL:v.baseURL}))throw Error('请先填写 API 密钥。');
+ v.verify();
  if(!await ask('获取可选模型？',`将向 ${v.baseURL}/models 发起一次查询。若设有密钥，将用于本次身份验证。不会发送文章或请求生成。服务商可能按其规则计量。`,'查询模型'))return;
  try{
-  const res=await busy('正在读取服务商的模型列表…',()=>call('aiModels',{...v,confirmed:true}));
+  v.verify();
+  const res=await busy('正在读取服务商的模型列表…',()=>call('aiModels',{baseURL:v.baseURL,token:v.token,confirmed:true}));
+  v.verify();
   apiModels=res.models;html('#testStatus',esc(res.message));
   html('#apiSelect',apiModels.length?label('可用模型',`<select id="selectedModel"><option value="">请从列表选择对话模型</option>${apiModels.map((m,i)=>`<option value="${i}">${esc(m)}</option>`).join('')}</select>`):'');
   enhancePicker($('#selectedModel'));
-  if($('#selectedModel'))$('#selectedModel').onchange=e=>{if(e.target.value!=='')$('#providerModel').value=apiModels[Number(e.target.value)]}
+  if($('#selectedModel'))$('#selectedModel').onchange=e=>{if(e.target.value!==''){$('#providerModel').value=apiModels[Number(e.target.value)];markAI()}}
  }catch(e){html('#testStatus',esc(e.message));throw e}
 }
 function apiGuide(){
  show('连接 AI 服务',`<div class="howto"><div><strong>1　准备自己的 API 密钥</strong><p>选择已开通的服务。密钥只填在密钥栏，不要写进网址、模型名称或正文。网页聊天会员与 API 额度可能分开计费。</p></div><div><strong>2　填写基础地址</strong><p>可用预设地址，也可按服务商说明修改地区或工作空间。填写到版本路径即可，不要添加 /chat/completions。只允许 HTTPS 或本机回环 HTTP 地址。</p></div><div><strong>3　选择模型并启用</strong><p>点「测试并获取模型」，或者手动填入对话模型 ID。打开「启用 API」，点「保存设置」。想在下次启动后继续使用，可以选择存入钥匙串。</p></div><div><strong>4　回到文章</strong><p>点「AI 助手」，核对发送范围和费用后生成。手动修改、勾选需要的字段再应用。不会改写正文。</p></div></div>`,btn('close','知道了','','primary'),'how')
 }
 async function assist(){
+ const instance=editor,postID=current?.id,site=workspaceID;
+ const valid=()=>page==='edit'&&editor===instance&&current?.id===postID&&workspaceID===site&&!moving&&!closing&&!$('.modal');
  await savePost(false,true);
+ if(!valid())return;
  const cfg=await call('aiLoad');
+ if(!valid())return;
  if(!cfg.enabled||!cfg.baseURL||!cfg.model){
   return show('启用写作助手',`<div class="aicenter">${ic('Sparkles',32)}<h2>连接自己的 AI 服务</h2><p>用你选择的 API 生成摘要、分类、标签和标题。默认关闭，开启后每次发送前都会请你核对。</p></div>`,btn('close','稍后')+btn('connectAI','去设置','Settings2','primary'))
  }
  const key=apiTemp?.baseURL===cfg.baseURL?apiTemp.token:'';
  if(!key&&!localAI(cfg.baseURL)&&!await call('aiHas',{baseURL:cfg.baseURL})){
+  if(!valid())return;
   return show('请重新填写密钥','<p>该服务未保存长期密钥。填写后即可继续，正文已存到本机。</p>',btn('close','取消')+btn('connectAI','去设置','KeyRound','primary'))
  }
+ if(!valid())return;
  const selection=editor.state.selection,selected=editor.state.doc.textBetween(selection.from,selection.to,'\n').trim();
  if(!selection.empty&&!selected)throw Error('所选区域没有文字。请重新选择一段正文，或取消选择后再试。');
  const full=selected||editor.getText({blockSeparator:'\n'}).trim();if(!full)throw Error('先写一点正文，再生成建议。');
@@ -1137,6 +1556,7 @@ async function extraAction(k,a,el){
   case 'useTheme':return useTheme(a);
   case 'undoTheme':if(!db.previousStyle)return;if(!await ask('还原上次保存的外观？','将恢复之前的主题、配色、字体和日期标签显示选项。','还原'))return;db=await call('saveSite',{site:{...db.site,...db.previousStyle},rev:db.rev});settingDirty=false;themePage();return;
   case 'aiSettings':return go('ai');
+  case 'revertAI':if(aiDisabling)await aiDisabling;if(!aiDirty||await ask('还原 AI 设置？','放弃未保存的修改，已关闭的服务会保持关闭。','还原修改'))return busy('正在读取服务设置…',aiPage);return;
   case 'apiGuide':return apiGuide();
   case 'apiTest':return modelList();
   case 'apiStore':return manageKey(false);

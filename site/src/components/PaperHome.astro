@@ -17,7 +17,7 @@ const blocks = [{title:'精选文章',id:'featured',items:featured},{title:'最�
   <div class="paper-links">
     <a href="/about/">关于我</a>
     <a href="/archive/">文章归档</a>
-    {site.email && <a href={'mailto:'+site.email}>联系我</a>}
+    {site.email && <a href={site.emailHref}>联系我</a>}
   </div>
 </section>
 {blocks.map(block => block.items.length>0 && <section class="paper-section" id={block.id}>

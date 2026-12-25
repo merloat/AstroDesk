@@ -1,4 +1,4 @@
-import {pagesHost} from './pages.mjs'
+import {pagesHost,publicationList} from './pages.mjs'
 // Site bindings live outside exported data. A backup restored elsewhere never
 // gets authority over the previous machine's publication targets.
 import fs from 'node:fs'
@@ -24,8 +24,49 @@ export function publishEntry(db,action,p,res,withdrawn=[]) {
   const entry={time:new Date().toISOString(),action,pending:!!res.pending,ids:posts.map(o=>o.id),slugs:posts.map(o=>o.slug),
     target:p.repo||p.project||p.host,url:res.url||'',withdrawn}
   if(action==='ghPush') Object.assign(entry,{full:res.full,branch:res.branch,target:res.full+' · '+res.branch})
-  if(action==='cfDeploy') entry.accountId=p.accountId
+  if(action==='cfDeploy') {
+    entry.accountId=p.accountId
+    if(res.id) entry.deploymentId=res.id
+    if(res.failed) entry.failed=true
+  }
   return entry
+}
+function publicationKey(entry) {
+  if(entry.action==='cfDeploy')return JSON.stringify(['cf',entry.accountId,entry.target])
+  if(entry.action==='ghPush'){
+    const full=entry.full||entry.url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)/)?.[1]
+    if(full)return JSON.stringify(['gh',lower(full),entry.branch])
+  }
+  return null
+}
+
+// Resolve a specific pending deployment in place. Never infer the submitted
+// posts from the current editor: the author may have made changes since then.
+export function recordPublication(db,entry,{resolving=false}={}) {
+  const replace = prior => resolving && entry.action==='cfDeploy' && prior.pending &&
+    prior.action==='cfDeploy' && entry.deploymentId && prior.deploymentId===entry.deploymentId &&
+    prior.target===entry.target && prior.accountId===entry.accountId
+  const recent=db.publishLog||[], targets=db.publishTargets||[]
+  const next=[entry,...recent.filter(item=>!replace(item))]
+  const stored=[],latest=new Set(),confirmed=new Set()
+  // Migrate RC3/RC4 records *before* trimming the first time RC5 publishes.
+  for(const item of [...next,...targets.filter(item=>!replace(item))]){
+    if(item.failed)continue
+    const key=publicationKey(item)
+    if(!key||confirmed.has(key))continue
+    if(!item.pending || !latest.has(key))stored.push(item)
+    latest.add(key)
+    if(!item.pending)confirmed.add(key)
+  }
+  db.publishTargets=stored
+  db.publishLog=next.slice(0,30)
+}
+export function resolveDeployment(db,pending,result) {
+  if(!pending?.pending || !pending.deploymentId || pending.deploymentId!==result.id)
+    throw Error('待核验的部署已改变，请重新检查。')
+  const record={...pending,pending:!!result.pending,checkedAt:new Date().toISOString()}
+  if(result.failed)record.failed=true
+  recordPublication(db,record,{resolving:true})
 }
 function previousSlugs(db,entry) {
   const slugs=entry.slugs??entry.ids.map(id=>db.posts.find(post=>post.id===id)?.slug)
@@ -33,7 +74,7 @@ function previousSlugs(db,entry) {
   return slugs
 }
 export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false}={}) {
-  const log=db.publishLog||[]
+  const log=publicationList(db).filter(x=>!x.failed)
   let entry, target, before, expectedGitHub, expectedPagesHost, legacy=false
   const mismatch='没有找到此目标的发布记录。请核对当前站点和上次的发布目标。'
   if(action==='ghPush'){
@@ -54,6 +95,8 @@ export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false}={})
   }else if(action==='cfDeploy'){
     entry=log.find(x=>x.action===action && x.target===p.project && (!x.accountId||x.accountId===p.accountId))
     if(!entry&&ifNeeded)return null
+    if(entry?.pending&&entry.deploymentId)
+      throw Error('上次部署仍待确认，请先在 Cloudflare 页点「重新核验」，无需重复发布。')
     expectedPagesHost=pagesHost(entry?.url)
     if(!entry)throw Error(mismatch)
     legacy=!entry.accountId||!entry.slugs
@@ -69,7 +112,7 @@ export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false}={})
   const current=new Set(ready(db).map(o=>o.slug))
   const removed=[...new Set(before.filter(s=>validSlug(s)&&!current.has(s)))].sort()
   if(!removed.length&&ifNeeded)return null
-  if(entry?.pending)throw Error('上次部署仍待确认，请先在 Pages 控制台核对上线状态。')
+  if(entry?.pending)throw Error('上次部署仍待确认。旧版未保存部署编号，请先在 Pages 控制台核对上线状态。')
   if(action==='ghPush'&&!expectedGitHub.branch)throw Error('请先在 GitHub 连接设置中明确填写上次使用的分支。')
   if(action==='cfDeploy'&&(!expectedPagesHost||!p.accountId))throw Error(mismatch)
   if(!removed.length)throw Error('没有待撤下的网址。请先将对应文章移回草稿，或核对上次的发布目标。')

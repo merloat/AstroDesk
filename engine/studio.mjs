@@ -1,6 +1,7 @@
+import {validContact} from '../site/src/contact.mjs';
 import fs from 'node:fs'
 import {join,dirname,basename} from 'node:path'
-import {seed,id,atomic,json,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid} from './data.mjs'
+import {seed,id,atomic,json,loadLibrary,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid} from './data.mjs'
 const wid=v=> /^(main|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(v)
 const safeDir=f=>fs.existsSync(f)&&fs.lstatSync(f).isDirectory()
 const safeFile=f=>fs.existsSync(f)&&fs.lstatSync(f).isFile()
@@ -11,9 +12,9 @@ export function spaces(action,p,{root,app,legacy}){
   const items=[]
   for(const key of fs.readdirSync(base)){
    const src=join(base,key)
-   if(!wid(key)||!safeDir(src)||!safeFile(join(src,'studio.json')))continue;
    try{
-    const d=json(join(src,'studio.json'))
+    if(!wid(key)||!safeDir(src)||!safeFile(join(src,'studio.json')))continue;
+    const d=loadLibrary(join(src,'studio.json'))
     items.push({id:key,title:d.site.title,url:d.site.url,posts:d.posts.filter(o=>!['trash','sample'].includes(o.status)).length,theme:d.site.theme})
    }catch{}
   }
@@ -78,11 +79,38 @@ export async function palette(p,root){
 function cleanText(s){return String(s||'').replace(/<[^>]+>/g,' ').replace(/&nbsp;|\s+/g,' ').trim()}
 export function inspect(db,root,{allowEmpty=false}={}){
  const ready=db.posts.filter(p=>p.status==='ready')
- const notes=[],slugs=new Set(ready.map(p=>p.slug)),titles=new Set()
+ const notes=[],titles=new Set()
+ // Match Astro's directory output, including its explicit index.html forms.
+ // Never treat a link as permission to copy a private image into the site.
+ const assets=new Set(mediaList({site:db.site,posts:ready}))
+ const pages=new Set(['/404.html','/robots.txt','/rss.xml','/sitemap.xml'])
+ for(const page of ['','/about','/archive',...ready.map(p=>'/posts/'+p.slug)]){
+  if(page)pages.add(page)
+  pages.add(page+'/')
+  pages.add(page+'/index.html')
+ }
+ const publicDir=join(import.meta.dirname,'..','site','public')
+ for(const name of fs.readdirSync(publicDir,{recursive:true})){
+  if(!name.startsWith('media/')&&safeFile(join(publicDir,name)))pages.add('/'+name)
+ }
+ const siteHost=db.site.url&&URL.canParse(db.site.url)?new URL(db.site.url).host:''
+ function checkPath(path,o){
+  if(pages.has(path))return
+  if(path.startsWith('/media/')){
+   if(!mediaRE.test(path)||!safeFile(join(root,path))){
+    add('hint','站内图片链接可能失效',path+' 找不到对应图片，请检查地址或重新插入图片。',o)
+   }else if(!assets.has(path.slice(7))){
+    add('hint','链接指向未发布的图片',path+' 仅在本机可用。如需公开，请将图片插入可发布文章，再检查链接。',o)
+   }
+   return
+  }
+  add('hint',path.startsWith('/posts/')?'站内文章链接可能失效':'站内链接可能失效',path+' 不在本次发布清单。',o)
+ }
  const add=(level,issue,detail,o)=>notes.push({level,issue,detail,id:o?.id||'',title:o?.title||''})
  if(!ready.length&&!allowEmpty)add('block','没有可发布文章','先把一篇文章设为可发布。')
  if(!db.site.url)add('hint','还没设置正式网址','首次部署后填写网址并重新发布，才能生成完整的订阅与站点地图。')
- if(db.site.email)add('notice','邮箱将公开','请确认「关于我」里的联系邮箱适合公开展示。')
+ if(db.site.email&&!validContact(db.site.email))add('block','请检查联系邮箱','在网站设置里修正联系邮箱或将它留空。')
+ else if(db.site.email)add('notice','邮箱将公开','请确认「关于我」里的联系邮箱适合公开展示。')
  if(db.site.avatar&&!safeFile(join(root,db.site.avatar)))add('block','头像文件不存在','请重新选择头像。')
  let links=0
  for(const o of ready){
@@ -103,10 +131,10 @@ export function inspect(db,root,{allowEmpty=false}={}){
     const u=new URL(a[1],relative?(db.site.url||'https://astrodesk.invalid'):undefined)
     if(u.protocol==='mailto:')continue
     if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error()
-    if((relative||u.origin===db.site.url)&&/^\/posts\//.test(u.pathname)&&(!/^\/posts\/[^/]+\/?$/.test(u.pathname)||!slugs.has(u.pathname.split('/')[2])))add('hint','站内文章链接可能失效',u.pathname+' 不在本次发布清单。',o)
-    if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
+    if(relative||u.host===siteHost)checkPath(decodeURI(u.pathname),o)
+    else if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
    }catch{add('hint','有链接格式异常','请在编辑器内检查链接。',o)}
   }
  }
- return {count:ready.length,assets:mediaList({site:db.site,posts:ready}).length,links,notes,blocked:notes.some(n=>n.level==='block')}
+ return {count:ready.length,assets:assets.size,links,notes,blocked:notes.some(n=>n.level==='block')}
 }

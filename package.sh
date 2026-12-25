@@ -22,7 +22,7 @@ fi
 cd "$SOURCE"
 SDK="${SDKROOT:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
 if [[ ! -d "$SDK" ]]; then SDK="$(xcrun --sdk macosx --show-sdk-path)"; fi
-for f in catalog/starter.json engine/provider.mjs engine/catalog.mjs mac/Main.swift mac/Info.plist art/Icon.png bin/node bin/LICENSE app-src.js picker.js ui/index.html engine/run.mjs site/package.json node_modules/esbuild/bin/esbuild; do
+for f in catalog/starter.json engine/provider.mjs engine/catalog.mjs engine/library.mjs site/src/contact.mjs mac/Main.swift mac/Info.plist art/Icon.png bin/node bin/LICENSE app-src.js picker.js ui/index.html engine/run.mjs site/package.json node_modules/esbuild/bin/esbuild; do
     if [[ ! -f "$f" ]]; then echo "构建文件缺失：$f" >&2; exit 66; fi
 done
 plutil -lint mac/Info.plist

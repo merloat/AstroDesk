@@ -381,3 +381,28 @@ body[data-theme=bamboo]{
 #account button[hidden]{display:none}
 #saved button.link{padding:2px 6px;min-height:26px}
 #saved{white-space:nowrap}
+
+/* Library recovery and verified backups */
+.usage{display:grid;gap:9px;margin:3px 0 16px;padding:15px 17px;border-radius:12px;background:var(--soft);color:var(--text2);font-size:13px}
+.usage b{color:var(--text)}
+.usage progress{appearance:none;-webkit-appearance:none;width:100%;height:6px;border:0;border-radius:4px;overflow:hidden}
+.usage progress::-webkit-progress-bar{background:var(--stroke)}
+.usage progress::-webkit-progress-value{background:var(--accent);border-radius:4px}
+.usage.warn progress::-webkit-progress-value{background:var(--warm)}
+.usage.warn small{color:var(--warm)}
+#revertAI[hidden]{display:none}
+.recovery #healthySites button{max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere;padding:10px 14px;text-align:left}
+
+.modal.versionHistory{width:min(610px,85vw)}
+.modal.comparing{width:min(840px,90vw)}
+.hist p,.revisionCell{overflow-wrap:anywhere}
+.revisionIntro{font-size:13px;color:var(--text2);margin-bottom:15px}
+.revisionGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+.revisionTitle{position:sticky;top:0;background:var(--surface);padding:9px 0;border-bottom:2px solid var(--stroke);font-size:15px;font-weight:600}
+.revisionTitle small{font-weight:400;display:block;margin-top:4px}
+.revisionTitle:nth-child(2){color:var(--violet);border-color:var(--accent)}
+.revisionLabel{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin:18px 0 7px}
+.revisionLabel small{font-size:11px;background:var(--tint);color:var(--violet);padding:2px 7px;border-radius:10px}
+.revisionCell{white-space:pre-wrap;user-select:text;-webkit-user-select:text;background:var(--soft);font-size:14px;line-height:1.68;padding:12px 14px;border-radius:11px}
+.revisionCell img{display:block;width:100%;height:115px;object-fit:contain;margin-bottom:6px}
+.revisionChange+.revisionChange{background:var(--tint)}

@@ -1,6 +1,8 @@
+import {validContact} from '../site/src/contact.mjs';
 import fs from 'node:fs';
 import {localSiteId,withdrawalPlan,publishEntry} from './publication.mjs';
-import {recoverRestore} from './data.mjs';
+import {recoverRestore,loadLibrary,backupSize} from './data.mjs';
+import {withLibraryLock} from './library.mjs';
 import {spaces,favorite,palette,inspect} from './studio.mjs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -17,11 +19,31 @@ catch(e){let msg=String(e.message||e).slice(-1500);if(secret)msg=msg.replaceAll(
  process.stdout.write(JSON.stringify({ok:false,error:msg}));}
 async function main({action,payload:p={},root,legacy}){
  if(!path.isAbsolute(root))throw Error('数据路径无效。');
+ // These rescue paths never modify or require the current library.
+ if(action==='workspaceList')return spaces(action,p,{root,app,legacy});
+ if(action==='previewBackup')return previewBackup(p.path);
+ if(action==='restore'&&p.newSpace===true)return restore(root,p.path,null,{newSpace:true,stamp:p.stamp});
+ if(action==='rescueDraft'){
+  if(typeof p.html!=='string'||!path.isAbsolute(p.dir))throw Error('请先选择一个本机文件夹。');
+  const dest=fs.mkdtempSync(join(p.dir,'星笺未保存稿-'));
+  // Preserve the exact editor contents and metadata, not a truncated or executed document.
+  const target=join(dest,'未保存稿.json')
+  fs.writeFileSync(target,JSON.stringify({format:'AstroDesk-draft',title:p.title||'',html:p.html,text:p.text||'',fields:p.fields||{}},null,2),{flag:'wx',mode:0o600})
+  fs.writeFileSync(join(dest,'全文.txt'),(p.title||'')+'\n\n'+(p.text||''),{flag:'wx',mode:0o600})
+  return dest
+ }
+ return withLibraryLock(root,()=>locked(action,p,root,legacy));
+}
+async function locked(action,p,root,legacy){
  recoverRestore(root);
- if(['aiValidate','aiSave','aiLoad','aiModels','aiGenerate'].includes(action)){
-   const {normalizeBase,provider}=await import('./provider.mjs')
+ if(['aiValidate','aiSave','aiLoad','aiDisable','aiModels','aiGenerate'].includes(action)){
+   const {normalizeBase,provider,isModel}=await import('./provider.mjs')
    const pref=join(root,'api-settings.json')
    const set=fs.existsSync(pref)?json(pref):{enabled:false,baseURL:'',model:''}
+   if(action==='aiDisable'){
+    const cfg={enabled:false,baseURL:set.baseURL||'',model:isModel(set.model)?set.model:''};
+    atomic(pref,JSON.stringify(cfg));return cfg
+   }
    if(action==='aiLoad')return {enabled:!!set.enabled,baseURL:set.baseURL||'',model:set.model||''}
    const baseURL=(action==='aiSave'&&!p.enabled&&!p.baseURL)?'':normalizeBase(p.baseURL)
    const model=String(p.model||'').trim().toWellFormed()
@@ -29,7 +51,7 @@ async function main({action,payload:p={},root,legacy}){
    if(action==='aiValidate')return {baseURL}
    if(action==='aiSave'){
     if(p.enabled&&!model)throw Error('请选择或输入模型名称。')
-    if(/[\r\n\u0000-\u001f]/.test(model)||/^(?:sk-|Bearer )/i.test(model))throw Error('模型名称不正确，请勿在此填写密钥。')
+    if(model&&!isModel(model))throw Error('模型 ID 无效。请核对空格、特殊字符，勿在此填写密钥。')
     const cfg={enabled:!!p.enabled,baseURL,model};atomic(pref,JSON.stringify(cfg));return cfg
    }
    if(!p.confirmed||baseURL!==p.baseURL)throw Error('请先核对服务地址。')
@@ -44,31 +66,59 @@ async function main({action,payload:p={},root,legacy}){
  if(action==='palette')return palette(p,root)
  if(action.startsWith('workspace'))return spaces(action,p,{root,app,legacy})
  const file=join(root,'studio.json'),history=join(root,'history'),media=join(root,'media');
+ const existing=fs.lstatSync(file,{throwIfNoEntry:false});
+ if(existing&&!existing.isFile())throw Error('站点资料文件异常，请保留原文件，选择其他站点或从备份恢复。');
+ if(!existing){
+  const previous=fs.readdirSync(root).some(name=>name!=='.DS_Store'&&!/^\.astrodesk-write\.sqlite(?:-(?:journal|shm|wal))?$/.test(name));
+  if(previous||p.rev!==undefined)throw Error('原站点缺少资料文件，已停止初始化。请保留目录，并从整站备份恢复。');
+ }
  for(const dir of [root,history,media,join(root,'backups')])fs.mkdirSync(dir,{recursive:true});
- if(!fs.existsSync(file)){
+ if(!existing){
   for(let i=1;i<=3;i++){let f='scene'+i+'.webp';if(!fs.existsSync(join(media,f)))fs.copyFileSync(join(app,'ui/art',f),join(media,f))}
   atomic(file,JSON.stringify(seed()));
  }
- const db=json(file);
- if(db.version!==1)throw Error('当前资料库需要更新的星笺版本。');
+ const db=loadLibrary(file);
  if(p.rev!==undefined&&db.rev!==p.rev)throw Error('资料已由另一个窗口更新。请先复制未保存的内容，再重新启动星笺。');
  function persist(){
   checkPosts(db.posts);db.rev++;atomic(file,JSON.stringify(db));return db;
  }
  function oldPost(){const a=db.posts.find(q=>q.id===p.id);if(!a)throw Error('找不到这篇文章。');return a}
+ const samePost=(a,b)=>JSON.stringify({...a,updated:0})===JSON.stringify({...b,updated:0});
+ function readSnapshot(file,o){
+  try{
+   const row=json(file);
+   if(row?.id===o.id&&typeof row.html==='string'&&typeof row.title==='string')return row;
+  }catch(e){if(e.code)throw e}
+  // A torn snapshot must not prevent saving the current draft or accessing
+  // older versions. Leave the damaged file in place for manual recovery.
+  return null;
+ }
  function snap(o,explicit=false){
   if(!o||o.status==='sample'||(!o.title&&!o.html))return;
   const dir=join(history,o.id);fs.mkdirSync(dir,{recursive:true});
-  const last=fs.readdirSync(dir).filter(f=>/^\d+\.json$/.test(f)).sort().at(-1);
+  const files=fs.readdirSync(dir).filter(f=>/^\d{1,15}\.json$/.test(f)).sort().reverse();
+  const last=files[0];
   if(!explicit&&last&&Date.now()-parseInt(last)<90000)return;
-  if(last&&JSON.stringify({...json(join(dir,last)),updated:0})===JSON.stringify({...o,updated:0}))return;
-  fs.writeFileSync(join(dir,Date.now()+'.json'),JSON.stringify(o),{flag:'wx'});
+  for(const name of files){
+   const previous=readSnapshot(join(dir,name),o);
+   if(!previous)continue;
+   if(samePost(previous,o))return;
+   break;
+  }
+  // Explicit saves can create two distinct snapshots in the same millisecond.
+  const stamp=Math.max(Date.now(),last?parseInt(last)+1:0);
+  fs.writeFileSync(join(dir,stamp+'.json'),JSON.stringify(o),{flag:'wx'});
  }
  if(action==='load'){const pref=join(root,'appearance.txt');return {...db,mode:fs.existsSync(pref)?fs.readFileSync(pref,'utf8'):'auto'}}
  if(action==='appearance'){if(['auto','light','dark','wheat','bamboo'].includes(p.mode))atomic(join(root,'appearance.txt'),p.mode);return true}
  if(action==='savePost'){
    const v=postInfo({...p.post,updated:now()});const at=db.posts.findIndex(o=>o.id===v.id);
-   if(at<0)db.posts.unshift(v);else{snap(db.posts[at],p.manual||v.status!==db.posts[at].status);db.posts[at]=v}
+   const before=db.posts[at];
+   if(at<0)db.posts.unshift(v);else db.posts[at]=v;
+   checkPosts(db.posts);
+   if(before)snap(before,p.manual||v.status!==before.status);
+   // Keep the explicit revision even when the next autosave is <90s away.
+   if(p.manual)snap(v,true);
    return persist();
  }
  if(action==='status'){
@@ -79,9 +129,19 @@ async function main({action,payload:p={},root,legacy}){
  if(action==='history'){
   const o=oldPost(),dir=join(history,o.id);
   if(!fs.existsSync(dir))return [];
-  return fs.readdirSync(dir).filter(n=>/^\d+\.json$/.test(n)).sort().reverse().slice(0,100).map(n=>postInfo(json(join(dir,n))));
+  const files=fs.readdirSync(dir).filter(n=>/^\d+\.json$/.test(n)).sort().reverse();
+  const versions=[];
+  for(const name of files){
+   const row=readSnapshot(join(dir,name),o);
+   if(row)try{versions.push(postInfo(row))}catch{continue}
+   if(versions.length===101)break;
+  }
+  if(files.length&&!versions.length)throw Error('历史版本无法读取。当前文章仍可保存，请保留原文件并检查整站备份。');
+  return versions.filter((v,i)=>i!==0||!samePost(v,o)).slice(0,100);
  }
  if(action==='saveSite'){
+   const email=String(p.site?.email??'').trim()
+   if(email&&!validContact(email))throw Error('请填写正确的联系邮箱或留空。')
    const next=siteInfo(p.site)
    if(['theme','accent','font','showTags','showDate'].some(k=>db.site[k]!==next[k])){
     const {theme,accent,font,showTags,showDate}=db.site
@@ -117,22 +177,14 @@ async function main({action,payload:p={},root,legacy}){
    const key=uid(out)+'.webp';if(!fs.existsSync(join(media,key)))fs.writeFileSync(join(media,key),out,{flag:'wx'});
    return '/media/'+key;
  }
+ if(action==='backupSize')return backupSize(root,db);
  if(action==='backup')return backup(root,db,p.dir);
- if(action==='previewBackup')return previewBackup(p.path);
- if(action==='restore')return restore(root,p.path,db,{stamp:p.stamp,newSpace:p.newSpace===true});
- if(action==='rescueDraft'){
-  if(typeof p.html!=='string'||!path.isAbsolute(p.dir))throw Error('请先选择一个本机文件夹。');
-  const dest=fs.mkdtempSync(join(p.dir,'星笺未保存稿-'));
-  // Preserve the exact editor contents and metadata, not a truncated or executed document.
-  const target=join(dest,'未保存稿.json')
-  fs.writeFileSync(target,JSON.stringify({format:'AstroDesk-draft',title:p.title||'',html:p.html,text:p.text||'',fields:p.fields||{}},null,2),{flag:'wx',mode:0o600})
-  fs.writeFileSync(join(dest,'全文.txt'),(p.title||'')+'\n\n'+(p.text||''),{flag:'wx',mode:0o600})
-  return dest
- }
+ if(action==='restore')return restore(root,p.path,db,{stamp:p.stamp});
  if(action==='markdown'){
   const o=oldPost(),dir=fs.mkdtempSync(join(p.dir,'星笺文章-'));
   const Turndown=(await import('turndown')).default;
   const md=new Turndown({headingStyle:'atx',codeBlockStyle:'fenced'});md.addRule('line',{filter:['s','del'],replacement:c=>'~~'+c+'~~'});
+  md.addRule('underline',{filter:'u',replacement:c=>'<u>'+c+'</u>'});
   // Rewrite only image destinations. The same paths may be quoted in prose,
   // code, metadata or external links, all of which must remain untouched.
   const localImage=src=>mediaRE.test(src)?'.'+src:src;
@@ -141,10 +193,26 @@ async function main({action,payload:p={},root,legacy}){
     if(src)node.setAttribute('src',localImage(src));
     return options.rules.image.replacement(content,node,options);
   }});
-  const text='---\n'+['title','summary','date','category','tags','cover'].map(k=>k+': '+JSON.stringify(k==='cover'?localImage(o.cover):o[k])).join('\n')+'\n---\n\n'+md.turndown(o.html)+'\n';
+  const text='---\n'+['title','summary','date','category','tags','cover','coverAlt'].map(k=>k+': '+JSON.stringify(k==='cover'?localImage(o.cover):o[k]??'')).join('\n')+'\n---\n\n'+md.turndown(o.html)+'\n';
   fs.mkdirSync(join(dir,'media'));
   for(const f of mediaList({site:{},posts:[o]}))fs.copyFileSync(join(media,f),join(dir,'media',f));
   const dest=join(dir,o.slug+'.md');fs.writeFileSync(dest,text);return dest;
+ }
+ if(action==='cfVerify'){
+  const {pagesHost,pendingDeployment}=await import('./pages.mjs')
+  const {resolveDeployment}=await import('./publication.mjs')
+  const {remote}=await import('./remote.mjs')
+  const c=db.connections.cf
+  if(p.rev!==db.rev||c.project!==p.project||c.accountId!==p.accountId)
+    throw Error('项目或账户已改变，请重新核对。')
+  const pending=pendingDeployment(db,c)
+  if(!pending)throw Error('当前项目没有待核验的部署。')
+  if(!pending.deploymentId)throw Error('旧版未保存部署编号，请在 Pages 控制台核对。')
+  const state=await remote('cfVerify',c,{secret,fetch:globalThis.fetch,
+    expectedPagesHost:pagesHost(pending.url),expectedDeploymentId:pending.deploymentId})
+  resolveDeployment(db,pending,state)
+  persist()
+  return {...state,db}
  }
  const preview=action==='preview',write=['ghPush','cfDeploy','sshPush'].includes(action);
  const ext=/^(gh(Test|Push|Create|List)|cf(Test|Create|Deploy|Domain|DNS|Check)|ssh(Test|Push))$/.test(action);
@@ -208,13 +276,29 @@ async function main({action,payload:p={},root,legacy}){
   // Only the reviewed plan may supply retirement paths, never a raw UI list.
   const request={...p};delete request.retireSlugs;
   if(action==='sshPush'&&removal)request.retireSlugs=removal.removed
+  const {recordPublication,resolveDeployment}=await import('./publication.mjs')
+  let pending
+  function submitted(state){
+   pending=publishEntry(db,action,p,state,removal?.removed)
+   recordPublication(db,pending)
+   persist()
+  }
   const res=await remote(action,request,{root,site,dist,secret,fetch:globalThis.fetch,
+    submitted:action==='cfDeploy'?submitted:undefined,
     siteId:write?localSiteId(root):undefined,expectedGitHub:removal?.expectedGitHub,
     expectedPagesHost:removal?.expectedPagesHost,previousSFTP:db.sftpState});
   if(res.claimRequired)return res;
   if(write){
    if(action==='sshPush'&&res.sftpState)db.sftpState=res.sftpState;
-   db.publishLog=[publishEntry(db,action,p,res,removal?.removed),...db.publishLog].slice(0,30);
+   if(action==='ghPush'){
+    // Pin the resolved target in the same write as the commit receipt.
+    db.connections.gh.owner=res.owner
+    db.connections.gh.branch=res.branch
+   }
+   if(pending){
+    if(res.pending)return {...res,db}
+    resolveDeployment(db,pending,res)
+   }else recordPublication(db,publishEntry(db,action,p,res,removal?.removed))
    persist();return {...res,db};
   }
   return res;

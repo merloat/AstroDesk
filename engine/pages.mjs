@@ -7,7 +7,20 @@ export function pagesHost(value) {
 }
 export function projectAddress(c,result={},projects=[],log=[]) {
   if (!c?.accountId || !c.project) return ''
-  const saved=log.find(r=>r.action==='cfDeploy' && r.target===c.project && r.accountId===c.accountId && !r.pending)
+  const saved=log.find(r=>r.action==='cfDeploy' && r.target===c.project && r.accountId===c.accountId && !r.pending && !r.failed)
+  if(result.pending || result.failed)result={}
   return pagesHost(result.domain) || pagesHost(result.target) || pagesHost(result.url) ||
     pagesHost(projects.find(p=>p.name===c.project && p.accountId===c.accountId)?.domain) || pagesHost(saved?.url)
+}
+
+// Recent activity is capped. Keep the last published manifest and any
+// unresolved submission per target independently of the visible history.
+export function publicationList(db) {
+  return [...(db.publishLog||[]), ...(db.publishTargets||[])]
+}
+export function pendingDeployment(db,c) {
+  if (!c?.accountId || !c.project) return null
+  const current=publicationList(db).find(r=>r.action==='cfDeploy' && r.target===c.project &&
+    r.accountId===c.accountId && !r.failed)
+  return current?.pending ? current : null
 }

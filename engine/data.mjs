@@ -82,15 +82,120 @@ function parseData(text){
  });
 }
 export function json(file){return parseData(fs.readFileSync(file,'utf8'))}
-export function backup(root,db,dir){
+const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
+const text=x=>typeof x==='string';
+function validContent(site,posts){
+ return record(site)&&text(site.title)&&!!site.title.trim()&&
+  ['subtitle','author','about','url','email','avatar','theme','accent','font'].every(k=>site[k]===undefined||text(site[k]))&&
+  ['showTags','showDate'].every(k=>site[k]===undefined||typeof site[k]==='boolean')&&
+  (!site.avatar||mediaRE.test(site.avatar))&&Array.isArray(posts)&&posts.every(p=>
+   record(p)&&text(p.id)&&/^[a-zA-Z0-9-]{4,50}$/.test(p.id)&&
+   text(p.slug)&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(p.slug)&&
+   ['title','html','category','summary','updated','date'].every(k=>text(p[k]))&&
+   Number.isFinite(Date.parse(p.updated))&&Number.isFinite(Date.parse(p.date))&&
+   Array.isArray(p.tags)&&p.tags.every(text)&&(p.cover===undefined||p.cover===''||text(p.cover)&&mediaRE.test(p.cover))&&
+   (p.coverAlt===undefined||text(p.coverAlt))&&
+   ['sample','ready','draft','trash'].includes(p.status));
+}
+// Check shape before handing values to the editor, but never rewrite old data on load.
+export function loadLibrary(file){
+ let db;
+ const invalid='资料库格式不完整。请保留原文件，切换到其他站点或将完好备份恢复到新站点。';
+ try{db=json(file)}catch(e){if(e instanceof SyntaxError)throw Error(invalid);throw e}
+ if(!record(db))throw Error(invalid);
+ if(db.version!==1)throw Error('无法识别这个版本的资料库，请检查星笺版本。');
+ if(!Number.isSafeInteger(db.rev)||db.rev<0||!validContent(db.site,db.posts)||
+    !Array.isArray(db.publishLog)||!db.publishLog.every(record)||!record(db.connections)||
+    (db.publishTargets!==undefined&&(!Array.isArray(db.publishTargets)||!db.publishTargets.every(record)))||
+    !['cf','gh','ssh'].every(k=>record(db.connections[k])&&Object.values(db.connections[k]).every(text)))throw Error(invalid);
+ checkPosts(db.posts);
+ return db;
+}
+const maxMediaBytes=180_000_000,maxBytes=300_000_000;
+const envelope=(db,media)=>({format:'AstroDesk-1',site:db.site,posts:db.posts,media});
+function inventory(root,db){
+ const dir=join(root,'media'),files=[];
+ let mediaBytes=0,estimatedBytes=Buffer.byteLength(JSON.stringify(envelope(db,{})));
+ for(const name of fs.readdirSync(dir)){
+  if(!mediaRE.test('/media/'+name))continue;
+  const path=join(dir,name),stat=fs.lstatSync(path);
+  if(!stat.isFile())throw Error('素材不是普通图片文件，请检查 '+name+'。');
+  mediaBytes+=stat.size;
+  // ASCII filename, JSON delimiters, comma and padded base64.
+  estimatedBytes+=name.length+5+(files.length?1:0)+4*Math.ceil(stat.size/3);
+  files.push({name,path});
+ }
+ return {files,size:{media:files.length,mediaBytes,estimatedBytes,maxMediaBytes,maxBytes}};
+}
+export function backupSize(root,db){return inventory(root,db).size}
+function checkSize(mediaBytes,totalBytes){
+ if(mediaBytes>maxMediaBytes||totalBytes>maxBytes)throw Error('整站备份上限为素材 180 MB、文件 300 MB。请正常退出后复制整个资料库文件夹。');
+}
+function explain(data,name){
+ const article=data.posts.find(p=>mediaList({site:{},posts:[p]}).includes(name));
+ const label=article?'《'+(article.title||'未命名草稿')+'》':data.site.avatar==='/media/'+name?'网站头像':'素材库';
+ return label+' · '+name;
+}
+// Export, safety copies, preview and restore must agree on recoverability.
+async function validateBackup(b){
+ if(b?.format!=='AstroDesk-1'||!record(b.media)||!validContent(b.site,b.posts))throw Error('不是完整的星笺整站备份，请检查备份来源。');
+ const {media}=b,posts=b.posts.map(postInfo),site=siteInfo(b.site);
+ checkPosts(posts);
+ for(const name of mediaList({site,posts})){
+  if(!Object.hasOwn(media,name))throw Error('备份缺少图片，'+explain(b,name)+'。请找回原图或在原站重新选择图片。');
+ }
+ const sharp=(await import('sharp')).default;
+ let mediaBytes=0;
+ for(const [name,encoded] of Object.entries(media)){
+  if(!mediaRE.test('/media/'+name)||typeof encoded!=='string')throw Error('备份中的图片名称或内容无效。');
+  const bytes=Buffer.from(encoded,'base64');
+  mediaBytes+=bytes.length;
+  checkSize(mediaBytes,0);
+  try{
+   const ext=path.extname(name).slice(1);
+   if(!bytes.length||bytes.toString('base64')!==encoded||
+      (!/^scene[123]\./.test(name)&&name!==uid(bytes)+'.'+ext))throw Error();
+   // A valid WEBP header alone cannot detect a truncated image. Decode all
+   // frames sequentially per asset, including the unhashed sample images.
+   const image=sharp(bytes,{animated:true,failOn:'warning',limitInputPixels:100_000_000});
+   const meta=await image.metadata();
+   if(meta.format!==(ext==='jpg'?'jpeg':ext))throw Error();
+   await image.resize(1,1).raw().toBuffer();
+  }catch{
+   throw Error('备份中的图片已损坏或无法解码，'+explain(b,name)+'。请找回完好的图片后重试。');
+  }
+ }
+ return {site,posts,media,mediaBytes};
+}
+export async function backup(root,db,dir){
+ const {files,size}=inventory(root,db);
+ checkSize(size.mediaBytes,size.estimatedBytes);
  const media={};
- let bytes=0;
- for(const f of fs.readdirSync(join(root,'media'))){if(!mediaRE.test('/media/'+f))continue;
- const file=join(root,'media',f);bytes+=fs.statSync(file).size;
- if(bytes>180000000)throw Error('素材库超过 180 MB，请从数据文件夹手动复制整站备份。');
- media[f]=fs.readFileSync(file).toString('base64')}
+ for(const {name,path} of files)media[name]=fs.readFileSync(path).toString('base64');
+ const b=envelope(db,media);
+ await validateBackup(b);
+ const body=JSON.stringify(b);
+ checkSize(0,Buffer.byteLength(body));
  const file=join(dir,'星笺备份-'+now().replace(/[:.]/g,'-')+'-'+id().slice(0,4)+'.json');
- fs.writeFileSync(file,JSON.stringify({format:'AstroDesk-1',site:db.site,posts:db.posts,media}),{flag:'wx',mode:0o600});return file;
+ const fd=fs.openSync(file,'wx+',0o600);
+ try{
+  fs.writeFileSync(fd,body);
+  fs.fsyncSync(fd);
+  // Read the physical file back in chunks. A safety copy is usable only if
+  // it contains exactly the same bytes as the validated JSON.
+  const hash=createHash('sha256'),chunk=Buffer.allocUnsafe(256*1024);
+  let offset=0,n;
+  while((n=fs.readSync(fd,chunk,0,chunk.length,offset))>0){
+   hash.update(chunk.subarray(0,n));
+   offset+=n;
+  }
+  if(hash.digest('hex')!==createHash('sha256').update(body).digest('hex'))throw Error('备份写入校验失败。请检查磁盘或改选文件夹。');
+ }catch(e){
+  // Only remove the partial file reserved by this invocation.
+  try{fs.unlinkSync(file)}catch{}
+  throw e;
+ }finally{fs.closeSync(fd)}
+ return file;
 }
 const pendingName='.astrodesk-restore-pending';
 const swaps=['history','media','preview','api-settings.json'];
@@ -128,23 +233,23 @@ export function recoverRestore(root){
  try{fs.rmSync(retired,{recursive:true,force:true})}catch{}
 }
 
-function readBackup(file,expected){
- if(!file.endsWith('.json')||fs.statSync(file).size>300000000)throw Error('请选择小于 300 MB 的星笺 JSON 备份。');
+async function readBackup(file,expected){
+ const stat=typeof file==='string'&&file.endsWith('.json')&&fs.statSync(file,{throwIfNoEntry:false});
+ if(!stat||!stat.isFile()||stat.size>maxBytes)throw Error('请选择不超过 300 MB 的星笺 JSON 备份。');
  const bytes=fs.readFileSync(file),stamp=uid(bytes);
+ checkSize(0,bytes.length);
  if(expected!==undefined&&expected!==stamp)throw Error('备份已变化，请重新选择并核对。');
- const b=parseData(bytes.toString('utf8'));if(b.format!=='AstroDesk-1'||!Array.isArray(b.posts)||!b.site||!b.media)throw Error('这个文件不是星笺的整站备份。');
- const posts=b.posts.map(postInfo),site=siteInfo(b.site);checkPosts(posts);
- if(typeof b.media!=='object'||Array.isArray(b.media))throw Error('备份中的素材库格式无效。');
- for(const f of mediaList({site,posts}))if(!Object.hasOwn(b.media,f))throw Error('备份缺少图片，请重新导出完整备份。');
- return {site,posts,media:b.media,stamp};
+ let b;
+ try{b=parseData(bytes.toString('utf8'))}catch{throw Error('备份文件格式不完整，请尝试使用其他备份。')}
+ return {...await validateBackup(b),bytes:bytes.length,stamp};
 }
-export function previewBackup(file){
- const {site,posts,media,stamp}=readBackup(file);
- return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,stamp};
+export async function previewBackup(file){
+ const {site,posts,media,mediaBytes,bytes,stamp}=await readBackup(file);
+ return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,mediaBytes,bytes,stamp};
 }
-export function restore(root,file,db,{stamp,newSpace=false}={}){
- const {site,posts,media}=readBackup(file,stamp);
- const restored={version:1,rev:db.rev+1,site,posts,connections:connections(),publishLog:[]};
+export async function restore(root,file,db,{stamp,newSpace=false}={}){
+ const {site,posts,media}=await readBackup(file,stamp);
+ const restored={version:1,rev:newSpace?0:db.rev+1,site,posts,connections:connections(),publishLog:[]};
  const stage=fs.mkdtempSync(join(newSpace?path.dirname(root):root,'.astrodesk-restore-stage-'));
  const next=join(stage,'next'),pending=join(root,pendingName);
  let safety;
@@ -153,10 +258,7 @@ export function restore(root,file,db,{stamp,newSpace=false}={}){
   fs.mkdirSync(next,{mode:0o700});
   for(const name of ['history','media','preview'])fs.mkdirSync(join(next,name),{mode:0o700});
   for(const [name,base64] of Object.entries(media)){
-   if(!mediaRE.test('/media/'+name)||typeof base64!=='string')throw Error('备份中的图片名称或内容无效。');
    const data=Buffer.from(base64,'base64');
-   if(!/^scene[123]\.webp$/.test(name)&&name!==uid(data)+'.webp')throw Error('备份中的图片已损坏。');
-   if(data.toString('ascii',0,4)!=='RIFF'||data.toString('ascii',8,12)!=='WEBP')throw Error('备份中的图片格式无效。');
    fs.writeFileSync(join(next,'media',name),data,{flag:'wx',mode:0o600});
   }
   atomic(join(next,'api-settings.json'),JSON.stringify({enabled:false,baseURL:'',model:''}));
@@ -170,7 +272,11 @@ export function restore(root,file,db,{stamp,newSpace=false}={}){
   }
   atomic(join(next,'studio.json'),JSON.stringify(restored));
   atomic(join(stage,'transaction.json'),JSON.stringify({id:id()}));
-  safety=backup(root,db,join(root,'backups'));
+  try{safety=await backup(root,db,join(root,'backups'))}
+  catch(e){
+   const why=e.code==='ENOSPC'?'请先释放磁盘空间。':['EACCES','EPERM'].includes(e.code)?'请检查 Mac 的文件访问权限。':e.message;
+   throw Error('无法制作可恢复的原站副本，未替换当前站点。'+why);
+  }
   fs.renameSync(stage,pending);
  }catch(error){
   fs.rmSync(stage,{recursive:true,force:true});

@@ -321,20 +321,42 @@ async function deploy(api, base, project, ctx) {
   const form = new FormData()
   form.append('manifest',JSON.stringify(manifest))
   if (project.production_branch) form.append('branch',project.production_branch)
-  let release = await api(base + '/deployments','POST',form)
-  check(/^[a-z0-9-]{1,128}$/i.test(release?.id), '部署响应未确认，请先在 Pages 查看发布状态。')
-  const id = release.id
-  const complete = r => r.latest_stage?.name === 'deploy' && r.latest_stage?.status === 'success'
-  const failed = r => r.is_skipped || ['failure','canceled','cancelled','failed'].includes(r.latest_stage?.status)
-  for (let attempt=0; attempt<4 && !complete(release) && !failed(release); attempt++) {
+  const release = await api(base + '/deployments','POST',form)
+  check(validDeploymentId(release?.id), '部署响应未确认，请先在 Pages 查看发布状态。')
+  const id=release.id
+  let state=deploymentState(release,project,id)
+  // Record the original slugs and ID before the first slow GET. A restart
+  // during polling must not leave the next launch thinking nothing was sent.
+  if(state.pending)ctx.submitted?.(state)
+  for (let attempt=0; attempt<4 && state.pending; attempt++) {
     await delay(1200)
-    try { release = await api(base + '/deployments/' + id) } catch { break }
+    try { state=deploymentState(await api(base+'/deployments/'+id),project,id) }
+    catch { break }
   }
-  check(!failed(release),'Cloudflare 已接收文件，但部署失败或被跳过。请在 Pages 查看日志。')
-  const url = 'https://' + project.subdomain
-  const pending = !complete(release) || release.environment !== 'production'
-  return {url,pending,id,message:pending ? '已提交部署，正式站点尚未确认上线。请稍后在 Pages 查看进度。' :
-    'Pages 已确认正式部署完成，共 ' + files.size + ' 个静态文件。'}
+  if(!state.pending&&!state.failed)state.message='Pages 已确认正式部署完成，共 '+files.size+' 个静态文件。'
+  return state
+}
+const validDeploymentId = id => typeof id==='string' && /^[a-z0-9-]{1,128}$/i.test(id)
+function deploymentState(release,project,id,verify=false) {
+  check(release?.id===id && (!release.project_name || release.project_name===project.name),
+    '部署编号或项目不匹配，请先到 Pages 控制台核对。')
+  const url='https://'+project.subdomain
+  const stage=release.latest_stage
+  const complete=stage?.name==='deploy' && stage.status==='success'
+  const failed=!!release.is_skipped || ['failure','canceled','cancelled','failed'].includes(stage?.status)
+  if(failed || (complete && release.environment==='preview')){
+    return {id,url,pending:false,failed:true,message:failed?
+      '部署失败、已取消或被跳过。请到 Pages 检查日志。保留上次成功发布的清单。':
+      '此次部署仅用于预览，正式站点没有更新。请核对正式分支。'}
+  }
+  if(complete && release.environment==='production'){
+    // The project response obtained before submitting a deployment can still
+    // point at the previous release. Check it only on an explicit later read.
+    if(verify && project.canonical_deployment?.id && project.canonical_deployment.id!==id)
+      return {id,url,pending:true,message:'本次部署已完成，但项目当前的正式部署编号不同。请到 Pages 核对，稍后再试。'}
+    return {id,url,pending:false,message:'已核验这次正式部署，发布清单已更新。'}
+  }
+  return {id,url,pending:true,message:'正式上线状态待确认。稍后点「重新核验」即可查看进度，无需重复发布。'}
 }
 function siteDomain(value) {
   const raw = clean(value).toLowerCase().replace(/\.$/,'')
@@ -400,6 +422,14 @@ async function cloudflare(action,p,ctx) {
   const target = clean(info?.subdomain).toLowerCase()
   check(info?.name === project && /^[a-z0-9-]+\.pages\.dev$/.test(target), '请在 Cloudflare 检查 Pages 项目名和默认域名。')
   if (action === 'cfCreate') return {message:'直接上传项目已创建。首次部署后即可访问 ' + target + '。',domain:target,project}
+  if (action === 'cfVerify') {
+    // Both fields come from the saved submission, never from a pasted URL.
+    const deploymentId=ctx.expectedDeploymentId
+    check(validDeploymentId(deploymentId),'缺少可核验的部署编号，请在 Pages 控制台检查。')
+    check(ctx.expectedPagesHost===target,'Pages 正式地址与保存记录不一致，已停止核验。')
+    const result=await api(base+'/deployments/'+deploymentId)
+    return deploymentState(result,info,deploymentId,true)
+  }
   if (action === 'cfDeploy') {
     if (ctx.expectedPagesHost != null) check(info.subdomain === ctx.expectedPagesHost,
       'Pages 正式地址与上次发布不一致，已停止撤下。请重新核对账户和项目。')
@@ -634,7 +664,7 @@ async function sftp(action,p,ctx) {
 export async function remote(action,payload,ctx) {
   const p = payload || {}
   if (['ghTest','ghList','ghCreate','ghPush'].includes(action)) return github(action,p,ctx)
-  if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck'].includes(action)) return cloudflare(action,p,ctx)
+  if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck','cfVerify'].includes(action)) return cloudflare(action,p,ctx)
   if (['sshTest','sshPush'].includes(action)) return sftp(action,p,ctx)
   throw new Error('不支持的连接操作。')
 }

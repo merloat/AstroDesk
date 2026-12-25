@@ -133,14 +133,14 @@ test('备份缺图时即便原站有同名图片也拒绝恢复',t=>{
   assert.equal(fs.readFileSync(file,'utf8'),saved)
 })
 
-test('恢复提交前写入失败，回滚素材、预览、连接配置和历史',t=>{
+test('恢复提交前写入失败，回滚素材、预览、连接配置和历史',async t=>{
   const {root,run,path,db,file,own}=prepare(t)
   const rename=fs.renameSync
   const stub=t.mock.method(fs,'renameSync',(from,to)=>{
     if(to===file)throw Error('模拟提交失败')
     return rename(from,to)
   })
-  assert.throws(()=>restore(root,path,db),/模拟提交失败/)
+  await assert.rejects(restore(root,path,db),/模拟提交失败/)
   stub.mock.restore()
   assert.deepEqual(json(file),db)
   assert.equal(run('aiLoad').enabled,true)
@@ -159,7 +159,7 @@ test('工作进程在提交点前后被中断时，下一次加载恢复到一�
       const [root,file,point]=process.argv.slice(1)
       const move=fs.renameSync
       fs.renameSync=(a,b)=>{move(a,b);if(b===join(root,point))process.exit(73)}
-      restore(root,file,json(join(root,'studio.json')))
+      await restore(root,file,json(join(root,'studio.json')))
     `,root,path,point],{cwd:app,encoding:'utf8'})
     assert.equal(crash.status,73,crash.stderr)
     const committed=point==='studio.json'

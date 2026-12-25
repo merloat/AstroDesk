@@ -1,3 +1,4 @@
+import { validContact, mailtoHref } from './contact.mjs';
 import data from './data.json';
 
 const raw = data.site;
@@ -19,7 +20,8 @@ export const site = {
   ...raw, title: raw.title || '我的博客', author: raw.author || raw.title || '佚名',
   showDate: raw.showDate !== false, showTags: raw.showTags !== false,
   font: ['sans','serif'].includes(raw.font) ? raw.font : 'default',
-  email: /^[^\s<>@?&#]+@[^\s<>@?&#]+\.[^\s<>@?&#]+$/.test(raw.email) ? raw.email : '',
+  email: validContact(raw.email) ? raw.email : '',
+  emailHref: mailtoHref(raw.email),
 };
 function rootURL(input) {
   if (!input?.trim()) return '';

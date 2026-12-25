@@ -6,7 +6,7 @@ import { href, posts, site, dateLabel, origin } from '../lib.js';
   <h1>你好，我是 {site.author} <span aria-hidden="true">👋🏻</span></h1>
   {site.subtitle && <p>{site.subtitle}</p>}
   <a href="/about/">关于我 ↗</a>
-  {site.email && <a href={'mailto:'+site.email}>联系我 ↗</a>}
+  {site.email && <a href={site.emailHref}>联系我 ↗</a>}
   {origin && <a href="/rss.xml">RSS 订阅 ↗</a>}
 </section>
 <section class="nano-posts">

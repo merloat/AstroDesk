@@ -407,6 +407,7 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var base: URL!
     private var loader: ResourceLoader!
     private var switching = false
+    private var startupSelectionMissing = false
     private var window: NSWindow!
     private var web: WKWebView!
     private var engine: Engine!
@@ -447,12 +448,31 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
 
         base = root
-        let selected = (try? String(contentsOf: base.appendingPathComponent("active.txt"), encoding: .utf8)) ?? "main"
+        let activeFile = base.appendingPathComponent("active.txt")
+        let selection = try? String(contentsOf: activeFile, encoding: .utf8)
+        let selected = selection ?? "main"
+        startupSelectionMissing = selection == nil && fm.fileExists(atPath: activeFile.path)
+        if selection == nil, !fm.fileExists(atPath: base.appendingPathComponent("main/studio.json").path),
+           let files = try? fm.contentsOfDirectory(atPath: base.path),
+           files.contains(where: { UUID(uuidString: $0) != nil }) {
+            startupSelectionMissing = true
+        }
         do {
-            root = try location(selected, create: selected == "main")
+            root = try location(selected, create: selection == nil)
         } catch {
+            startupSelectionMissing = true
             do { root = try location("main", create: true) }
-            catch { startupIssue("无法访问站点数据目录。"); return }
+            catch {
+                finishing = true
+                if !testing {
+                    let alert = NSAlert()
+                    alert.messageText = "无法访问站点目录"
+                    alert.informativeText = "请检查资料库权限，保留原文件后再试。"
+                    alert.runModal()
+                }
+                NSApp.terminate(nil)
+                return
+            }
         }
         engine = Engine(root: root, resources: resources, testing: testing)
         configureMenus()
@@ -495,7 +515,7 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if !testing { window.setFrameAutosaveName("AstroDesk.Workspace") }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(web)
-        if !testing { NSApp.activate() }
+        if !testing || CommandLine.arguments.contains("--foreground-test") { NSApp.activate() }
         web.load(URLRequest(url: appPage))
         if testing {
             DispatchQueue.main.asyncAfter(deadline: .now() + 300) {
@@ -773,19 +793,44 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         let payload = body["payload"] as? JSONObject ?? [:]
         if switching { reply(nil, "站点切换中，请稍候。"); return }
+        if action == "workspaceID" {
+            var info: JSONObject = ["id":root.lastPathComponent, "missing":startupSelectionMissing]
+            if startupSelectionMissing {
+                let path = base.appendingPathComponent("active.txt")
+                let retry = (try? String(contentsOf: path, encoding: .utf8)) ?? (FileManager.default.fileExists(atPath: path.path) ? "" : "main")
+                if (try? location(retry)) != nil { info["retryID"] = retry }
+            }
+            reply(info, nil)
+            return
+        }
+        guard let expected = body["workspace"] as? String, expected == root.lastPathComponent else {
+            reply(nil, "当前站点已改变，操作已停止。请重新打开站点。")
+            return
+        }
         switch action {
         case "switchSpace":
             guard let key = payload["id"] as? String, let dir = try? location(key) else { reply(nil, "无法找到该站点。"); return }
             switching = true
+            // Do not change routes, credentials or the saved selection until
+            // the candidate engine returns a usable snapshot.
             engine.drain {
-                self.switching = false
-                do {
-                    try key.write(to: self.base.appendingPathComponent("active.txt"), atomically: true, encoding: .utf8)
-                    self.root = dir
-                    self.loader.root = dir
-                    self.engine = Engine(root: dir, resources: self.resources, testing: self.testing)
-                    reply(true, nil)
-                } catch { reply(nil, "无法切换站点，原站点保持不变。") }
+                let candidate = Engine(root: dir, resources: self.resources, testing: self.testing)
+                candidate.dispatch("load", [:]) { result, error in
+                    defer { self.switching = false }
+                    guard error == nil, let loaded = result as? JSONObject,
+                          loaded["site"] is JSONObject, loaded["posts"] is [Any] else {
+                        reply(nil, "新站点读取失败，已保留原站点。请检查新站点文件和访问权限。")
+                        return
+                    }
+                    do {
+                        try key.write(to: self.base.appendingPathComponent("active.txt"), atomically: true, encoding: .utf8)
+                        self.root = dir
+                        self.loader.root = dir
+                        self.engine = candidate
+                        self.startupSelectionMissing = false
+                        reply(loaded, nil)
+                    } catch { reply(nil, "无法切换站点，原站点保持不变。") }
+                }
             }
         case "drag":
             if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseDragged {
@@ -794,6 +839,10 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
             reply(true, nil)
         case "pickImage", "pickImages", "pickFolder", "pickBackup", "pickKey":
             if testing && action == "pickImages" { reply([String](), nil) }
+            else if testing && action == "pickBackup" {
+                let fixture = base.appendingPathComponent("fixture.json")
+                reply(FileManager.default.fileExists(atPath: fixture.path) ? fixture.path : "", nil)
+            }
             else if testing { reply("", nil) }
             else { choose(action, reply: reply) }
         case "openData":
