@@ -133,9 +133,17 @@ async function main({action,payload:p={},root,legacy}){
   const o=oldPost(),dir=fs.mkdtempSync(join(p.dir,'星笺文章-'));
   const Turndown=(await import('turndown')).default;
   const md=new Turndown({headingStyle:'atx',codeBlockStyle:'fenced'});md.addRule('line',{filter:['s','del'],replacement:c=>'~~'+c+'~~'});
-  let text='---\n'+['title','summary','date','category','tags','cover'].map(k=>k+': '+JSON.stringify(o[k])).join('\n')+'\n---\n\n'+md.turndown(o.html)+'\n';
+  // Rewrite only image destinations. The same paths may be quoted in prose,
+  // code, metadata or external links, all of which must remain untouched.
+  const localImage=src=>mediaRE.test(src)?'.'+src:src;
+  md.addRule('localImage',{filter:'img',replacement(content,node,options){
+    const src=node.getAttribute('src');
+    if(src)node.setAttribute('src',localImage(src));
+    return options.rules.image.replacement(content,node,options);
+  }});
+  const text='---\n'+['title','summary','date','category','tags','cover'].map(k=>k+': '+JSON.stringify(k==='cover'?localImage(o.cover):o[k])).join('\n')+'\n---\n\n'+md.turndown(o.html)+'\n';
   fs.mkdirSync(join(dir,'media'));
-  for(const f of mediaList({site:{},posts:[o]})){fs.copyFileSync(join(media,f),join(dir,'media',f));text=text.replaceAll('/media/'+f,'./media/'+f)}
+  for(const f of mediaList({site:{},posts:[o]}))fs.copyFileSync(join(media,f),join(dir,'media',f));
   const dest=join(dir,o.slug+'.md');fs.writeFileSync(dest,text);return dest;
  }
  const preview=action==='preview',write=['ghPush','cfDeploy','sshPush'].includes(action);

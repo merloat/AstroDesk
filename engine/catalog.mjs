@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { isIP } from 'node:net'
+import { truncate } from './limits.mjs'
 
 const portal = 'https://portal.astro.build/api/themes'
 const bucket = 'https://storage.googleapis.com/dev-portal-bucket/'
@@ -11,7 +12,7 @@ const coverAPI = 'https://astro.build/_image?'
 const MB = 1024 * 1024
 const validSlug = s => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,139}$/.test(s)
 const validImage = s => typeof s === 'string' && /^[A-Za-z0-9@_-][A-Za-z0-9._@-]{0,190}\.(webp|png|jpg|jpeg|avif)$/i.test(s)
-const safeText = (s,n=96) => typeof s==='string' ? s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,n) : ''
+const safeText = (s,n=96) => typeof s==='string' ? truncate(s.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim(),n) : ''
 const validDate = s => typeof s==='string' && Number.isFinite(Date.parse(s)) ? new Date(s).toISOString() : ''
 const home = id => 'https://astro.build/themes/details/'+id+'/'
 const price = free => free?'免费':'付费 · 以官网为准'

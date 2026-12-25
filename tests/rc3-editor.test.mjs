@@ -21,7 +21,7 @@ function editorWithDelayedWrites(answers){
     `let current={status:'draft',id:'draft-one'},content='甲',dirty=true,version=1,saveIssue='',saveTimer,savePending
      const shell={inert:false,contains:()=>false},document={activeElement:null},$=()=>shell,window={}
      let moving=false,closing=false,preparing=false,composing=false,confirmResolve=null
-     let settingDirty=false,connDirty=false,db={rev:1},page='edit',editor={view:{composing:false}}
+     let settingDirty=false,connDirty=false,formPending=null,db={rev:1},page='edit',editor={view:{composing:false}}
      const sidebar=()=>{},updateEditStatus=()=>{},error=()=>{},pick=()=>current
      let persisted='',attempts=0
      const formPost=()=>({...current,html:content})
@@ -90,6 +90,7 @@ test('发布检查能识别根路径文章链接，预警站内缺失文章',()=
 
 test('撤下最后一篇文章，任一步取消都不执行远端操作',async()=>{
   const create=new Function('confirm','actions',
+    "const page='publish',moving=false,closing=false,preparing=false,confirmResolve=null,connDirty=false;"+
     "const db={rev:4,connections:{cf:{project:'example',accountId:'demo'}},site:{title:'test'}},connTab='cf',ephemeral={cf:'fake'},ops={cfDeploy:'发布'};"+
     "const service=()=>'cf',saveConn=async()=>{},ready=()=>[],uploadNote=()=>'',ask=confirm;"+
     "const call=async a=>{actions.push(a);return {target:'example.pages.dev',removed:['one'],token:'plan'}};"+
@@ -112,6 +113,7 @@ test('混合发布时先显示旧文章下线提醒，取消后不发布新文�
   for(const channel of ['ghPush','cfDeploy']){
     const calls=[],questions=[]
     const create=new Function('call','ask',
+      "const page='publish',moving=false,closing=false,preparing=false,confirmResolve=null,connDirty=false;"+
       "const db={rev:4,connections:{cf:{project:'example',accountId:'demo'},gh:{owner:'demo',repo:'example'}},site:{title:'test'}},connTab='"+channel.slice(0,2)+"',ephemeral={gh:'fake',cf:'fake'};"+
       "const service=()=>connTab,saveConn=async()=>{},ready=()=>[{}];"+
       block('async function remote(', 'async function directory(')+

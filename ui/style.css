@@ -25,6 +25,10 @@ input,textarea,select{outline:none;color:var(--text);font-weight:400;background:
 input,textarea,.ProseMirror,.path,.result,.confirm p{user-select:text;-webkit-user-select:text}
 textarea{line-height:1.65;resize:vertical;min-height:72px}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:.78}
+/* WKWebView places the insertion caret on the first placeholder glyph.
+   Offset only the hint so that real text always starts at the caret. */
+input,textarea,.ProseMirror{caret-color:var(--accent)}
+input:focus::placeholder,textarea:focus::placeholder{text-indent:6px}
 input:focus,select:focus,textarea:focus,.search:focus-within{border-color:var(--accentHi);box-shadow:0 0 0 3px var(--selected)}
 aside#sidebar{padding:44px 14px 14px;display:flex;flex-direction:column;min-height:0;overflow-y:auto;background:var(--sidebar);border-right:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;padding:5px 8px 4px}
@@ -49,7 +53,8 @@ main{min-width:0;display:flex;flex-direction:column;min-height:0}
 .content.narrow{max-width:908px}.intro{margin:0 0 22px}.intro p,.pane>p{color:var(--muted);font-size:13px;margin-top:6px}
 .search{display:flex;gap:7px;align-items:center;width:205px;background:var(--soft);border:1px solid transparent;padding:0 9px 0 10px;color:var(--muted);height:34px;border-radius:10px;transition:width .18s}
 .search:focus-within{width:244px;background:var(--bg)}
-.search input,.search input:focus{padding:0;border:0;background:none;box-shadow:none;outline:none;font-size:13px}
+.search{cursor:text}
+.search input,.search input:focus{flex:1;min-width:0;padding:0 2px;border:0;border-radius:0;background:none;box-shadow:none;outline:none;font-size:13px}
 kbd{font:11px -apple-system;white-space:nowrap;padding:2px 4px;border:1px solid var(--stroke);border-radius:5px;color:var(--muted)}
 .search:focus-within kbd{display:none}
 .home{padding-top:1px}
@@ -159,6 +164,7 @@ input.title,input.title:focus{padding:0;border-radius:0;border:0;box-shadow:none
 .ProseMirror pre{background:var(--soft);border-radius:11px;padding:14px;overflow:auto;font:14px/1.6 ui-monospace,monospace;white-space:pre-wrap}.ProseMirror hr{margin:30px 0;border:none;border-top:1px solid var(--stroke)}
 .ProseMirror img{max-width:100%;display:block;margin:20px auto;border-radius:13px}.ProseMirror img.ProseMirror-selectednode{outline:2px solid var(--accent)}
 .ProseMirror p.is-editor-empty:first-child::before{content:attr(data-placeholder);float:left;color:var(--muted);pointer-events:none;height:0;opacity:.7}
+.ProseMirror:focus p.is-editor-empty:first-child::before{padding-inline-start:6px}
 #panel{width:clamp(249px,22vw,308px);padding:15px 20px 30px;background:var(--canvas);border-left:1px solid var(--line);overflow:auto}
 #panel h3{font-size:14px}#panel .field{margin:18px 0}#panel input,#panel textarea{font-size:13px}
 #panel .placeholder{width:100%;height:96px;border:1px dashed var(--stroke);color:var(--muted);box-shadow:none}

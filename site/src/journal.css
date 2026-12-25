@@ -164,6 +164,7 @@ footer div { white-space: nowrap; gap: 24px; }
 .search:focus-within { border-color: var(--accent); }
 .search input { min-width: 0; flex: 1; -webkit-appearance: none; appearance: none; border: none; background: transparent; outline: none; color: var(--text); font: 16px/1.5 var(--sans); padding: 13px 4px; }
 .search input::placeholder { color: var(--muted); }
+.search input:focus::placeholder { text-indent: 6px; }
 .taglist { display: flex; gap: 8px; flex-wrap: wrap; margin: 18px 0; }
 .taglist button { cursor: pointer; font: 14px/1.6 var(--sans); border: 1px solid var(--line); color: var(--secondary); border-radius: 20px; padding: 5px 13px; background: transparent; max-width: 100%; overflow-wrap: anywhere; }
 .taglist button:hover { border-color: var(--accent); }

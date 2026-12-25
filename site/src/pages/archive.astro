@@ -58,8 +58,30 @@ for (const post of posts) {
         document.getElementById('total').textContent = '共 '+count+' 篇';
         document.getElementById('none').hidden = count !== 0;
       }
-      buttons.forEach(b => b.addEventListener('click', () => { tag=b.dataset.tag; filter(); }));
-      input.addEventListener('input',filter);
+      // Keep tag links shareable. Never copy a reader's typed query into the URL.
+      let keepQuery = params.has('q');
+      function syncURL() {
+        if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+        try {
+          const url = new URL(location.href);
+          if (tag) url.searchParams.set('tag', tag);
+          else url.searchParams.delete('tag');
+          if (!keepQuery) url.searchParams.delete('q');
+          if (url.href !== location.href) history.replaceState(history.state, '', url.href);
+        } catch { /* Filtering still works when the browser disallows history changes. */ }
+      }
+      buttons.forEach(b => b.addEventListener('click', () => {
+        tag = b.dataset.tag;
+        filter();
+        syncURL();
+      }));
+      input.addEventListener('input', () => {
+        filter();
+        if (keepQuery) {
+          keepQuery = false;
+          syncURL();
+        }
+      });
       document.getElementById('filters').hidden = false;
       filter();
     })();

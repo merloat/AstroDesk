@@ -51,7 +51,12 @@ private struct LocalFile {
             }
         case "preview":
             base = root
-            if parts.isEmpty || decoded.hasSuffix("/") { parts.append("index.html") }
+            // Astro emits directory indexes. Hand-entered and legacy links may
+            // omit the final slash. Keep explicit files and the original URL.
+            let postRoute = parts.count == 2 && parts[0] == "posts" && !parts[1].contains(".")
+            if parts.isEmpty || decoded.hasSuffix("/") || parts == ["archive"] || parts == ["about"] || postRoute {
+                parts.append("index.html")
+            }
             parts.insert("preview", at: 0)
         default: throw URLError(.badURL)
         }
@@ -465,8 +470,9 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         web.underPageBackgroundColor = .windowBackgroundColor
 
         let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1260, height: 820)
-        let width = min(1260, max(980, visible.width - 24))
-        let height = min(820, max(680, visible.height - 18))
+        let compactTest = testing && CommandLine.arguments.contains("--compact")
+        let width = compactTest ? 980 : min(1260, max(980, visible.width - 24))
+        let height = compactTest ? 680 : min(820, max(680, visible.height - 18))
         let frame = NSRect(x: 0, y: 0, width: width, height: height)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -556,7 +562,7 @@ private final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate,
         insert(edit, "粘贴并匹配样式", "v", #selector(NSTextView.pasteAsPlainText(_:)), [.option, .command, .shift])
         insert(edit, "全选", "a", #selector(NSText.selectAll(_:)))
         edit.addItem(.separator())
-        command(edit, "查找文章", "f", "find")
+        command(edit, "搜索", "f", "find")
         let view = group("显示")
         insert(view, "进入全屏幕", "f", #selector(NSWindow.toggleFullScreen(_:)), [.control, .command])
         let windows = group("窗口")

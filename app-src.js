@@ -68,18 +68,42 @@ const previewBtn=()=>btn('preview','预览网站','Eye','subtle','预览网站 �
 function section(t,desc=''){return `<div class="intro"><h2>${esc(t)}</h2>${desc?'<p>'+esc(desc)+'</p>':''}</div>`}
 const pane=(t,con,ico='',desc='')=>`<div class="pane"><h3>${ic(ico,18)}${esc(t)}</h3>${desc?'<p>'+esc(desc)+'</p>':''}${con}</div>`;
 const empty=(title,desc,actions='',ico='Inbox')=>`<div class="empty">${ic(ico,36)}<h3>${esc(title)}</h3><p>${esc(desc)}</p>${actions}</div>`;
+function searchField(id,title,placeholder,value,shortcut=false){
+ return `<label class="search">${ic('Search',16)}<input type="search" id="${id}" aria-label="${esc(title)}" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false">${shortcut?'<kbd aria-hidden="true">⌘F</kbd>':''}</label>`;
+}
+function bindSearch(field,update,invalidate=()=>{}){
+ let drafting=false,committed=field.value;
+ function commit(){
+  if(!field.isConnected||committed===field.value)return;
+  committed=field.value;update(committed)
+ }
+ field.addEventListener('compositionstart',()=>{
+  drafting=true;committed=null;invalidate()
+ });
+ field.addEventListener('compositionend',()=>{drafting=false;commit()});
+ field.addEventListener('input',event=>{
+  if(!event.isComposing&&!drafting)commit()
+ });
+ field.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||event.isComposing||drafting||composing)return;
+  event.preventDefault();event.stopPropagation();
+  if(!field.value){field.blur();return}
+  field.value='';commit()
+ });
+}
 function home(){
  const trash=page==='trash';
- head(trash?'最近删除':'文章',`<div class="search">${ic('Search',16)}<input type="search" id="query" aria-label="搜索文章" value="${esc(q)}" placeholder="搜索文章"><kbd>⌘F</kbd></div>${trash?'':btn('new','写文章','Plus','primary','写文章 ⌘N')}`);
+ head(trash?'最近删除':'文章',`${searchField('query',trash?'搜索最近删除的文章':'搜索文章','搜索文章',q,true)}${trash?'':btn('new','写文章','Plus','primary','写文章 ⌘N')}`);
  html('#body',`<div class="content home">${trash?section('最近删除','文章会一直保留在这里，恢复后默认存为草稿。'):`<div class="banner"><div class="site-title"><h2>${esc(db.site.title)}</h2>${btn('go:settings','','PenLine','clear','编辑博客名称')}</div><p>${esc(db.site.subtitle||'给你的博客写一句介绍')}</p><div class="row">${previewBtn()}${btn('go:themes','更换主题','Palette','clear')}</div></div>`}
  <div class="listbar"><div id="filter">${trash?'':Object.keys(labels).filter(k=>k!=='trash').map(k=>btn('filter:'+k,labels[k],'','tab '+(filter===k?'active':''))).join('')}</div><div class="tools">${btn('sort','', 'ArrowDownUp','clear',sort==='edited'?'按修改时间排序':'排序方式')}<i></i><div class="seg">${btn('layout:list','','List',layout==='list'?'active':'','列表视图')}${btn('layout:grid','','LayoutGrid',layout==='grid'?'active':'','网格视图')}</div></div></div>
  <div id="results"></div></div>`);
- $('#query').oninput=e=>{q=e.target.value;results()};results();
+ bindSearch($('#query'),value=>{q=value;results()});results();
 }
 function results(){
  const trash=page==='trash';
- const rows=db.posts.filter(o=>(trash?o.status==='trash':o.status!=='trash'&&(filter==='all'||filter===o.status))&&(!q||[o.title,o.summary,o.category,...o.tags,readText(o.html)].join(' ').toLowerCase().includes(q.trim().toLowerCase()))).sort((a,b)=>sort==='edited'?b.updated.localeCompare(a.updated):sort==='date'?b.date.localeCompare(a.date):a.title.localeCompare(b.title,'zh-CN'));
- html('#results',rows.length?`<div class="posts ${layout}">${rows.map(o=>`<article class="entry" data-do="${trash?'trash':'edit'}:${o.id}" tabindex="0" role="button"><div class="thumb">${o.cover?`<img src="${esc(o.cover)}" alt="">`:ic('FileText',24)}</div><div class="story"><h3>${esc(o.title||'未命名草稿')}</h3><p>${esc(o.summary||readText(o.html).slice(0,120)||'还没有正文')}</p></div><span class="badge ${o.status}">${labels[o.status]}</span><span class="date" title="${esc(fmt(o.updated))}">${esc(o.date.replace(/-/g,'.'))}</span>${btn((trash?'trash:':'more:')+o.id,'',trash?'ArchiveRestore':'Ellipsis','clear',trash?'恢复文章':'更多操作')}</article>`).join('')}</div>${rows.some(o=>o.status==='sample')?`<div class="note">${ic('Info',14)}示例仅供体验，不会发布。打开示例即可创建自己的副本。</div>`:''}`:empty(q?'没有找到相关文章':trash?'还没有删除的文章':filter==='ready'?'暂时没有可发布文章':'这里还是空的',q?'换个关键词试试。':filter==='ready'?'在编辑器右上角点击「设为可发布」。':'',trash||q?'':btn('new','写文章','Plus','primary')));
+ const term=q.trim().normalize('NFKC').toLowerCase();
+ const rows=db.posts.filter(o=>(trash?o.status==='trash':o.status!=='trash'&&(filter==='all'||filter===o.status))&&(!term||[o.title,o.summary,o.category,...o.tags,readText(o.html)].join(' ').normalize('NFKC').toLowerCase().includes(term))).sort((a,b)=>sort==='edited'?b.updated.localeCompare(a.updated):sort==='date'?b.date.localeCompare(a.date):a.title.localeCompare(b.title,'zh-CN'));
+ html('#results',rows.length?`<div class="posts ${layout}">${rows.map(o=>`<article class="entry" data-do="${trash?'trash':'edit'}:${o.id}" tabindex="0" role="button"><div class="thumb">${o.cover?`<img src="${esc(o.cover)}" alt="">`:ic('FileText',24)}</div><div class="story"><h3>${esc(o.title||'未命名草稿')}</h3><p>${esc(o.summary||readText(o.html).slice(0,120)||'还没有正文')}</p></div><span class="badge ${o.status}">${labels[o.status]}</span><span class="date" title="${esc(fmt(o.updated))}">${esc(o.date.replace(/-/g,'.'))}</span>${btn((trash?'trash:':'more:')+o.id,'',trash?'ArchiveRestore':'Ellipsis','clear',trash?'恢复文章':'更多操作')}</article>`).join('')}</div>${rows.some(o=>o.status==='sample')?`<div class="note">${ic('Info',14)}示例仅供体验，不会发布。打开示例即可创建自己的副本。</div>`:''}`:empty(term?'没有找到相关文章':trash?'还没有删除的文章':filter==='ready'?'暂时没有可发布文章':'这里还是空的',term?'换个关键词试试。':filter==='ready'?'在编辑器右上角点击「设为可发布」。':'',trash||term?'':btn('new','写文章','Plus','primary')));
 }
 function popup(el,items){
  const r=el.getBoundingClientRect();html('#popup',`<div class="menu">${items.map(([key,name,i,cls])=>btn(key,name,i,cls||'')).join('')}</div>`);
@@ -133,8 +157,10 @@ function formatActive(){
 function format(kind){
  if(kind==='image'){if(editor.isActive('image'))return pictureAlt();return choose('body')}
  if(kind==='link'){
-  const href=editor.getAttributes('link').href||'';
-  show('插入链接',input('linkText','显示文字',editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to),'可留空')+input('linkURL','网址',href,'https://example.com 或 /posts/my-story/')+label('或选择本站文章',`<select id="linkPost"><option value="">选择文章…</option>${ready().filter(o=>o.id!==current.id).map(o=>`<option value="${esc(o.slug)}">${esc(o.title)} · /posts/${esc(o.slug)}/</option>`).join('')}</select>`,'只列出已设为可发布的其他文章。'),(href?btn('unlink','移除链接','Unlink'):'')+btn('close','取消')+btn('applyLink','确定','','primary'));
+  // Capture the full linked text before moving focus into the sheet.
+  if(editor.isActive('link'))editor.commands.extendMarkRange('link');
+  const href=editor.isActive('link')?editor.getAttributes('link').href||'':'';
+  show(href?'编辑链接':'插入链接',input('linkText','显示文字',editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to),'可留空')+input('linkURL','网址',href,'https://example.com 或 /posts/my-story/')+label('或选择本站文章',`<select id="linkPost"><option value="">选择文章…</option>${ready().filter(o=>o.id!==current.id).map(o=>`<option value="${esc(o.slug)}">${esc(o.title)} · /posts/${esc(o.slug)}/</option>`).join('')}</select>`,'只列出已设为可发布的其他文章。'),(href?btn('unlink','移除链接','Unlink'):'')+btn('close','取消')+btn('applyLink','确定','','primary'));
   const sync=enhancePicker($('#linkPost'));let autoTitle='';
   $('#linkPost').onchange=()=>{
    const post=ready().find(o=>o.slug===val('linkPost'));
@@ -240,14 +266,35 @@ function settings(){
 }
 function settingActions(){return `<div class="row muted">${ic('HardDrive',16)}设置自动保存在本机，下次发布后生效。</div>`}
 function watchSettings(){$$('#body input,#body textarea,#body select').forEach(e=>e.addEventListener('input',()=>{settingDirty=true}))}
+// An explicit save, navigation and a publish request can share one write.
+// Compare both form reads against the same base: Swift may reorder object
+// keys on the return trip, and the worker may normalise a URL or title.
+let formPending=null;
+async function saveForm(action,read){
+ if(formPending)return formPending;
+ const site=action==='saveSite';
+ if(site)settingDirty=true;else connDirty=true;
+ formPending=(async()=>{
+  for(;;){
+   const base=db,sent=read(base);
+   db=await call(action,{...sent,rev:base.rev});
+   if(JSON.stringify(read(base))===JSON.stringify(sent))break;
+  }
+  if(site){settingDirty=false;sidebar()}else connDirty=false;
+ })();
+ try{await formPending}finally{formPending=null}
+}
 async function saveSettings(){
- const site={...db.site};
- if(page==='settings'){
-  if(!$('#email').validity.valid)throw Error('请填写正确的联系邮箱或留空。');
-  if(!val('siteTitle').trim())throw Error('请给博客起一个名字。');
-  Object.assign(site,{title:val('siteTitle'),author:val('author'),about:val('about'),subtitle:val('subtitle'),email:val('email'),url:val('url'),avatar});
- }else if(page==='themes'&&$('#showTags')){Object.assign(site,appearance,{showTags:$('#showTags').checked,showDate:$('#showDate').checked})}else return;
- db=await call('saveSite',{site,rev:db.rev});settingDirty=false;sidebar()
+ if(page!=='settings'&&!(page==='themes'&&$('#showTags')))return;
+ return saveForm('saveSite',base=>{
+  const site={...base.site};
+  if(page==='settings'){
+   if(!$('#email').validity.valid)throw Error('请填写正确的联系邮箱或留空。');
+   if(!val('siteTitle').trim())throw Error('请给博客起一个名字。');
+   Object.assign(site,{title:val('siteTitle'),author:val('author'),about:val('about'),subtitle:val('subtitle'),email:val('email'),url:val('url'),avatar});
+  }else Object.assign(site,appearance,{showTags:$('#showTags').checked,showDate:$('#showDate').checked});
+  return {site}
+ })
 }
 function oldThemes(){
  appearance={theme:db.site.theme,accent:db.site.accent,font:db.site.font};
@@ -353,16 +400,25 @@ function publish(){
 }
 async function saveConn(){
  const k=service();if(k==='log')return;
- const c=JSON.parse(JSON.stringify(db.connections));
- for(const f in c[k])if($('#'+f))c[k][f]=val(f).trim();
- if($('#token'))ephemeral[k]=val('token');
- db=await call('saveConnections',{connections:c,rev:db.rev});connDirty=false
+ return saveForm('saveConnections',base=>{
+  const c=JSON.parse(JSON.stringify(base.connections));
+  for(const f in c[k])if($('#'+f))c[k][f]=val(f).trim();
+  if($('#token'))ephemeral[k]=val('token');
+  return {connections:c}
+ })
 }
 function uploadNote(){
  return '本次包含 '+ready().length+' 篇文章、站点公开资料和引用图片。草稿、示例及未使用的素材不上传。'+(db.site.email?' 联系邮箱也将公开。':'')+'\n'+ready().map(o=>'• '+o.title).join('\n')
 }
 async function remote(action,retire=false){
- await saveConn();const k=service(),p={...db.connections[k]},t=connTab;
+ const k=service(),t=connTab;
+ await saveConn();
+ const snapshot=db,credential=ephemeral[k],p={...db.connections[k]};
+ function checkTarget(){
+  if(page!=='publish'||connTab!==t||moving||closing||preparing||confirmResolve||connDirty||db!==snapshot||credential!==ephemeral[k])
+   throw Error('页面或连接设置已改变，请重新核对目标。');
+ }
+ checkTarget();
  const sendSite=['ghPush','sshPush','cfDeploy'].includes(action);
  if(k!=='ssh'&&!ephemeral[k]&&!tokens[k])throw Error('请先填写访问令牌，或从本机钥匙串中读取。');
  if(sendSite&&!ready().length&&!retire)throw Error('还没有可发布的文章。如需撤下最后一篇，请选择「核对待撤下的文章」。');
@@ -382,6 +438,7 @@ async function remote(action,retire=false){
  if(retire||action==='cfDeploy'||action==='ghPush'){
    if(!sendSite)throw Error('请选择要核对的发布渠道。');
    plan=await call('withdrawPlan',{channel:action,rev:db.rev,ifNeeded:!retire});
+   checkTarget();
    if(retire&&!plan)throw Error('请重新核对待撤下的网址。');
  }
  if(plan){
@@ -392,10 +449,11 @@ async function remote(action,retire=false){
    if(!await ask('核对 '+plan.removed.length+' 个待撤下的网址','站点「'+db.site.title+'」\n目标　'+plan.target+legacy+'\n\n'+urls+'\n\n'+effects+'\n本次也会更新其余 '+ready().length+' 篇可发布文章和网站资料。','继续核对'))return;
    notes[action]+='\n\n本次将撤下 '+plan.removed.length+' 个文章网址。'+(!ready().length?'站点将不再显示文章，主页和关于页仍公开。':'')
  }
- if(sendSite&&ready().length){const review=await call('preflight');if(review.blocked)return auditView(review);const count=review.notes.filter(n=>n.level==='hint').length;if(count)notes[action]+='\n发布检查发现 '+count+' 项建议，可取消后查看「发布检查」。'}
+ if(sendSite&&ready().length){const review=await call('preflight');checkTarget();if(review.blocked)return auditView(review);const count=review.notes.filter(n=>n.level==='hint').length;if(count)notes[action]+='\n发布检查发现 '+count+' 项建议，可取消后查看「发布检查」。'}
  if(notes[action]&&!await ask(retire?'确认撤下并更新网站？':ops[action]+'？',notes[action]+'\n服务商可能按你的账户套餐计量或收费，星笺无法预估费用。'+(sendSite?'\n\n'+uploadNote():''),retire?'确认撤下并更新':'确认'+ops[action],retire))return;
+ checkTarget();
  try{
-  const payload={...p,token:ephemeral[k]||'',confirmed:!!notes[action],rev:db.rev};
+  const payload={...p,token:credential||'',confirmed:!!notes[action],rev:snapshot.rev};
   if(plan)Object.assign(payload,{withdrawal:plan.token,withdrawConfirmed:true})
   let result=await busy(ops[action]+'中…',()=>call(action,payload));
   if(result.claimRequired){
@@ -414,7 +472,7 @@ async function remote(action,retire=false){
    if(result.zoneId)c.zoneId=result.zoneId;
    cfURL=projectAddress(c,result,projects,db.publishLog);
   }
-  if(!result.db)db=await call('saveConnections',{connections:db.connections,rev:db.rev});
+  if(!result.db)db=await busy('正在保存连接设置…',()=>call('saveConnections',{connections:db.connections,rev:db.rev}));
   publishedMessage[t]={message:result.message,url:result.url};publish();toast(result.message);
  }catch(e){publishedMessage[t]={error:true,message:e.message};publish();error(e)}
  $('#account .result')?.scrollIntoView({block:'nearest'})
@@ -455,6 +513,7 @@ async function flush(){
    await savePost(false);
   }
  }
+ if(formPending)await formPending;
  if(settingDirty)await saveSettings();
  if(connDirty)await saveConn();
 }
@@ -476,7 +535,7 @@ async function go(k,post){
   await flush();
   if(dirty||savePending)throw Error('请等待文章保存完成。');
   resume();resume=null;
-  closePicker();close();html('#popup','');catalogSerial++;clearTimeout(gSearchTimer);if(editor){editor.destroy();editor=null}document.body.classList.remove('zen');current=null;dirty=false;
+  closePicker();close();html('#popup','');cancelCatalog();if(editor){editor.destroy();editor=null}document.body.classList.remove('zen');current=null;dirty=false;
   if(k!=='ai')aiReturn=null;
   if(k==='domain'){k='publish';connTab='domain'}
   if(k!==page){lastPage=page;q='';if(k==='home')filter='all'}
@@ -506,7 +565,11 @@ async function action(a,el){
    if(!back&&!await ask('移到最近删除？','《'+(o.title||'未命名草稿')+'》将从本机文章列表和下次发布清单移除，可以随时恢复。当前线上内容不受影响。','移到最近删除',true))return;
    db=await call('status',{id:arg,rev:db.rev});await go(back?'trash':'home');toast(back?'文章已恢复':'已移到最近删除');return}
   case 'mode':setMode(arg);sidebar();return call('appearance',{mode});
-  case 'find':if(page!=='home'&&page!=='trash')await go('home');$('#query')?.focus();return;
+  case 'find':{
+   if(composing)return;
+   if(!$('.search input'))await go('home');
+   const field=$('.search input');if(field){field.focus();field.select()}
+   return}
   case 'save':if(page==='edit')await savePost(true);else if(page==='ai')return saveAI();else if(page==='publish'){await saveConn();if(ephemeral[service()]){toast('连接配置已保存。令牌仅本次有效，点「存入钥匙串」可长期保留。');return}}else if(page==='settings'||page==='themes')await saveSettings();else return;toast('已保存到本机');return;
   case 'toggleReady':return toggleReady();
   case 'format':return format(arg);
@@ -514,7 +577,13 @@ async function action(a,el){
   case 'applyLink':{
    const link=normalizeLink(val('linkURL'));
    if(!link)throw Error('请填写完整网址、邮箱链接或以单个 / 开头的站内路径。');
-   const text=val('linkText').trim()||link;close();editor.chain().focus().extendMarkRange('link').insertContent({type:'text',text,marks:[{type:'link',attrs:{href:link}}]}).run();return}
+   const field=$('#linkText'),text=field.value.trim()||link;
+   const keepSelection=!editor.state.selection.empty&&field.value===field.defaultValue;
+   close();
+   const chain=editor.chain().focus();
+   if(keepSelection)chain.setLink({href:link}).run();
+   else chain.insertContent({type:'text',text,marks:[{type:'link',attrs:{href:link}}]}).run();
+   return}
   case 'panel':if(document.body.classList.contains('zen')){document.body.classList.remove('zen');$('#panel').classList.remove('hide')}else $('#panel').classList.toggle('hide');return;
   case 'focus':document.body.classList.toggle('zen');el.innerHTML=ic(document.body.classList.contains('zen')?'Minimize2':'Maximize2');return;
   case 'rescue':{
@@ -607,6 +676,32 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
     check($('#sidebar').scrollWidth<=$('#sidebar').clientWidth,'sidebar fits '+kind);
     await shot(kind);
  }
+ const inputValue=(el,v)=>{el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}))};
+ const escapeField=el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ const verifySearch=async (el,name)=>{
+    const box=el.closest('.search');
+    el.blur();box.click();await wait(245);
+    const style=getComputedStyle(el),hint=getComputedStyle(el,'::placeholder');
+    const bounds=el.getBoundingClientRect(),icon=box.querySelector('svg').getBoundingClientRect();
+    check(document.activeElement===el&&style.borderRadius==='0px'&&bounds.left-icon.right>=7,'focus and edge clearance '+name);
+    if(document.hasFocus())check(parseFloat(hint.textIndent)>=6&&parseFloat(style.textIndent)===0,'placeholder offset only '+name);
+    check(box.scrollWidth<=box.clientWidth+1&&bounds.right<innerWidth,'search fits '+name);
+    await shot('search-'+name)
+ };
+ for(const mode of ['light','dark','bamboo','wheat']){
+  await action('mode:'+mode);await verifySearch($('#query'),mode)
+ }
+ const query=$('#query');
+ query.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+ inputValue(query,'guang');escapeField(query);
+ check(query.value==='guang'&&$$('.entry').length===3,'composition waits and Escape preserves uncommitted text');
+ query.value='光与影';query.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+ check($$('.entry').length===1,'committed Chinese query');
+ await shot('search-typed');
+ await action('find');check(query.selectionStart===0&&query.selectionEnd===3,'find selects current query');
+ escapeField(query);check(!query.value&&$$('.entry').length===3,'escape clears search');
+ escapeField(query);check(document.activeElement!==query,'second escape leaves search');
+ await go('trash');await verifySearch($('#query'),'trash');await go('home');
  await action('mode:light');
  $('#query').value='光与影';$('#query').dispatchEvent(new Event('input'));check(document.querySelectorAll('.entry').length===1,'filtering');$('#query').value='';$('#query').dispatchEvent(new Event('input'));
  $('[data-do="filter:sample"]').click();check(filter==='sample','clicked filter');await action('filter:all');
@@ -617,6 +712,14 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
    check(db.site.theme==='ink','site preview does not modify theme '+kind)
  }
  await action('lib:online');check(cachedRows.length>0,'gallery');await shot('catalog');
+ const themeInput=$('#themeQuery');
+ await verifySearch(themeInput,'themes');
+ inputValue(themeInput,'astro paper');await action('find');
+ check(page==='themes'&&document.activeElement===themeInput&&themeInput.selectionEnd===11,'find stays in gallery');
+ await wait(650);check(cachedRows.some(o=>o.id==='astropaper')&&catalogQuery.page===1,'filtered themes stay on first page');
+ escapeField(themeInput);await action('lib:mine');await wait(310);
+ check(!$('#themeQuery')&&gtab==='mine','switch cancels scheduled gallery search');
+ await action('lib:online');
  await action('favorite:astropaper');check(favorites.includes('astropaper'),'favorite added');
  await action('lib:star');check(cachedRows.length===1,'favorite filter');await action('detail:astropaper');check($('.themeDetail'),'theme detail');close();
  await action('tryTheme:astropaper');check(db.site.theme==='ink','try leaves settings unchanged');await shot('try');close();
@@ -650,6 +753,10 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  const sampleBase='https://test.invalid/v1';await call('storeToken',{service:'ai',baseURL:sampleBase,token:'offline-sample'});await call('aiSave',{baseURL:sampleBase,model:'demo',enabled:false});await aiPage();check(!!$('#keyButtons [data-do=apiForget]'),'saved key recognized');check(!await call('aiHas',{baseURL:'https://other.invalid/v1'}),'API key scoped to address');await call('forgetToken',{service:'ai',baseURL:sampleBase});
  $('#providerBase').value='http://127.0.0.1:8021/v1';$('#providerModel').value='Demo-Only';$('#apiEnabled').checked=true;await saveAI();$('#toast').className='';
  await action('new');check(!!editor,'editor opened');
+ setMode('wheat');sidebar();$('#postTitle').focus();await shot('empty-title');
+ $('#summary').focus();await shot('empty-summary');
+ editor.commands.focus('start');await shot('empty-text');
+ setMode('light');sidebar();
  $('#postTitle').value='写在新一年的第一天';changed();await wait(1400);await flush();check(pick(current.id)?.title==='写在新一年的第一天','autosave');
  editor.commands.setContent('<p>清晨推开窗，远处的山刚刚露出轮廓。今天，想把生活里这些细小的发现记下来。</p><h2>在湖边散步</h2><p>风很轻。沿着湖岸向前走，水面上有一条细长的光。</p>');
  await action('pick:cover');useImage('/media/scene1.webp');await savePost(true);
@@ -669,6 +776,15 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  await go('edit',newPost());
  const newId=current.id,first=pick(id),tag='春'.repeat(35)+'🌱';
  $('#postTitle').value='站内链接与自动保存';$('#tags').value=tag;
+ editor.commands.setContent('<p><a href="/posts/old/"><strong>打开春日游记</strong></a></p>');
+ for(const pos of [4,{from:3,to:5}]){
+  editor.commands.setTextSelection(pos);
+  await action('format:link');
+  check(val('linkText')==='打开春日游记','existing whole link label');
+  const path=typeof pos==='number'?'/posts/spring/':'/posts/green/';
+  $('#linkURL').value=path;await action('applyLink');await wait(60);
+  check(editor.getText()==='打开春日游记'&&editor.getHTML().includes('<strong>')&&editor.getHTML().includes('href="'+path+'"'),'edit URL preserves text and bold');
+ }
  editor.commands.setContent('<p>这是一篇介绍。</p>');changed();
  editor.commands.focus('end');await wait(80);
  await action('format:link');check($('#linkPost-trigger'),'article picker');
@@ -680,7 +796,7 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  row.click();check(val('linkURL')==='/posts/'+first.slug+'/','local URL selected');
  await action('applyLink');await savePost(true);
  check(pick(newId).html.includes('href="/posts/'+first.slug+'/"')&&pick(newId).tags[0]===tag,'link and complete emoji saved through native bridge');
- await go('guide');check($('#body').textContent.includes('2.0.1 RC3'),'release version');
+ await go('guide');check($('#body').textContent.includes('2.0.1 RC4'),'release version');
  await go('backup');reviewBackup('example.json',{title:'恢复预览',posts:5,trash:1,media:3,stamp:'example'});
  check(!!$('#overlay .primary[data-do="restoreNew"]')&&$('.modalbody').textContent.includes('3 张图片'),'default to restore in a new space');
  await shot('restore-review');
@@ -723,7 +839,7 @@ let catalogQuery={q:'',page:1,price:'all',category:'blog'}, spaceInfo;
 const adapters=['astropaper','blog','fuwari','astronano'];
 const libraryTabs=()=>`<div class="tabs libTabs">${[['mine','我的主题','Palette'],['online','在线主题库','Globe2'],['star','我的收藏','Heart']].map(([id,t,i])=>btn('lib:'+id,t,i,'tab '+(gtab===id?'active':''))).join('')}</div>`;
 function themePage(){
- gtab='mine';catalogSerial++;oldThemes();
+ gtab='mine';cancelCatalog();oldThemes();
  const wrap=$('#body>.content');wrap.insertAdjacentHTML('afterbegin',libraryTabs());
  $('.intro').remove();
  $('.themegrid').insertAdjacentHTML('beforebegin',`<div class="row localtop"><span class="muted">${Object.keys(themes).length} 款可离线使用，选择后点「预览网站」查看自己的文章。</span><span class="spacer"></span>${db.previousStyle?btn('undoTheme','还原上次外观','RotateCcw','link'):''}</div>`);
@@ -737,14 +853,18 @@ function localCards(){
 function libraryHead(){
  head('外观主题',btn('visit:'+encodeURIComponent('https://astro.build/themes/'),'Astro 官网','ArrowUpRight','clear')+btn('refreshCatalog','联网刷新','RefreshCw','primary'));
  html('#body',`<div class="content gallery">${libraryTabs()}
- <div class="filters"><div class="search">${ic('Search')}<input type="search" id="themeQuery" value="${esc(catalogQuery.q)}" placeholder="搜索主题、作者或标签" aria-label="搜索主题"></div>
+ <div class="filters">${searchField('themeQuery','搜索主题','搜索主题、作者或标签',catalogQuery.q)}
  <select id="gCat" aria-label="用途"><option value="blog">博客</option><option value="all">所有用途</option><option value="compatible">星笺已适配</option></select>
  <select id="gPrice" aria-label="价格"><option value="all">所有价格</option><option value="free">免费</option><option value="paid">付费</option></select>
  <span class="spacer"></span><div id="paginator"></div></div>
  <div id="galleryStatus"></div><div id="galleryResults"></div><div id="bottomBar"></div></div>`);
  $('#gCat').value=catalogQuery.category;$('#gPrice').value=catalogQuery.price;
  $$('.filters select').forEach(enhancePicker);
- $('#themeQuery').oninput=e=>{catalogQuery.q=e.target.value;catalogQuery.page=1;clearTimeout(gSearchTimer);gSearchTimer=setTimeout(()=>getThemes(false,false).catch(error),280)};
+ bindSearch($('#themeQuery'),value=>{
+  cancelCatalog();catalogQuery.q=value;catalogQuery.page=1;
+  html('#paginator','');html('#bottomBar','');
+  gSearchTimer=setTimeout(()=>getThemes(false,false).catch(error),280)
+ },cancelCatalog);
  for(const [key,name] of [['gCat','category'],['gPrice','price']])$('#'+key).onchange=e=>{catalogQuery[name]=e.target.value;catalogQuery.page=1;getThemes(false,false).catch(error)};
 }
 function catalogArt(o,local=false){
@@ -760,13 +880,20 @@ function paintGrid(){
  <div class="meta"><div><b title="${esc(o.name)}">${esc(o.name)}</b><small>${esc(o.author)}</small></div>${heart(o)}</div>
  <div class="gactions"><small class="${o.free?'free':'paid'}">${esc(o.price)}</small><span class="spacer"></span>${adapters.includes(o.id)?btn('tryTheme:'+o.id,'试用适配版','Eye','link'):btn('detail:'+o.id,'查看详情','ChevronRight','clear')}</div></article>`).join('')}</div>`:empty(gtab==='star'&&!favorites.length?'还没有收藏':'未找到匹配的主题','切换用途或价格筛选，也可以刷新 Astro 官方目录。',btn('lib:online','浏览在线主题','Globe'),'Heart'))
 }
+function cancelCatalog(){
+ clearTimeout(gSearchTimer);
+ return ++catalogSerial
+}
 async function getThemes(refresh=false,fetchCovers=catalogOnline){
- const serial=++catalogSerial;
+ if(page!=='themes'||gtab==='mine')return;
+ const serial=cancelCatalog();
  const f={...catalogQuery,limit:12,refresh,covers:refresh||fetchCovers};
  if(gtab==='star')f.ids=favorites;
  if(f.category==='compatible'){f.category='all';f.ids=adapters.filter(x=>!f.ids||f.ids.includes(x))}
  html('#galleryStatus',`<div class="gstatus">${ic('RefreshCw')}${refresh?'正在连接 Astro 官方目录并获取本页封面…':'正在读取主题…'}</div>`);
- const r=await call('catalogList',f);
+ let r;
+ try{r=await call('catalogList',f)}
+ catch(e){if(serial!==catalogSerial)return;html('#galleryStatus','');throw e}
  if(serial!==catalogSerial||page!=='themes'||gtab==='mine')return;
  if(refresh)catalogOnline=r.source==='live';
  cachedRows=r.items;catalogQuery.page=r.page;
@@ -778,9 +905,13 @@ async function getThemes(refresh=false,fetchCovers=catalogOnline){
  paintGrid()
 }
 async function openCatalog(tab){
+ const serial=cancelCatalog();
  if(gtab==='mine'&&settingDirty)await saveSettings();
+ if(page!=='themes'||serial!==catalogSerial)return;
  if(tab==='mine')return themePage();
- favorites=await call('favoriteList');gtab=tab;catalogQuery={q:'',page:1,price:tab==='star'?'all':'free',category:tab==='star'?'all':'blog'};libraryHead();await getThemes()
+ const items=await call('favoriteList');
+ if(page!=='themes'||serial!==catalogSerial)return;
+ favorites=items;gtab=tab;catalogQuery={q:'',page:1,price:tab==='star'?'all':'free',category:tab==='star'?'all':'blog'};libraryHead();await getThemes()
 }
 async function detail(id,refresh=false){
  const o=await busy(refresh?'正在获取官方主题详情…':'正在打开主题…',()=>call('catalogDetail',{id,refresh}));

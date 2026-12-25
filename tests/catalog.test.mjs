@@ -126,3 +126,16 @@ test('缓存目录为符号链接时停止，不写入外部位置',async t=>{
   symlinkSync(f.root,join(f.root,'catalog'))
   await assert.rejects(f.list({}),/缓存路径/)
 })
+
+test('目录截断超长主题名和作者名时保留完整表情，不影响 Mac 载入',async t=>{
+  const title='春'.repeat(159)+'🌱'
+  const name='青'.repeat(95)+'🌿'
+  const row=item('green-paper',false,{title:title+'多'})
+  row.Author.name=name+'多'
+  const f=setup(t,async()=>response([row]))
+  const r=await f.list({refresh:true,covers:false})
+  assert.equal(r.source,'live')
+  assert.equal(r.items[0].name,title)
+  assert.equal(r.items[0].author,name)
+  assert.deepEqual((await f.list({q:'🌱'})).items.map(i=>i.id),['green-paper'])
+})
