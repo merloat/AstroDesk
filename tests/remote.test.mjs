@@ -26,8 +26,9 @@ async function fixture(t) {
     [dist,'index.html','首页'],[dist,'articles/one/index.html','内容'],[dist,'_astro/test.css','body{}'],[dist,'.env','private-data']
   ]
   for(const [dir,name,content] of files) await writeFile(join(dir,name),content,{flag:'wx'})
-  return {root,site,dist,secret:'test-credential'}
+  return {root,site,dist,siteId:fixtureSiteId,secret:'test-credential'}
 }
+const fixtureSiteId='88e32880-2413-4a14-a585-1354061017fb'
 const gid = x=>x.repeat(40)
 const blob = b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex')
 const github={owner:'tester',repo:'blog',branch:'main'}
@@ -81,7 +82,7 @@ test('GitHub test is read-only and new repo is private',async ()=>{
   assert.deepEqual(ctx.calls.at(-1).input,{name:'blog',private:true,auto_init:false})
 })
 function githubRoutes({empty=false,old={},snapshot=old,unmarked=false}={}) {
-  const marker=Buffer.from(JSON.stringify({format:'AstroDesk/1',files:old})+'\n')
+  const marker=Buffer.from(JSON.stringify({format:'AstroDesk/2',siteId:fixtureSiteId,files:old})+'\n')
   const tree=Object.entries(snapshot).map(([path,sha])=>({mode:'100644',type:'blob',path,sha}))
   if(!unmarked) tree.push({mode:'100644',type:'blob',path:'.astrodesk.json',sha:blob(marker),size:marker.length})
   if (!empty) tree.push({mode:'100644',type:'blob',path:'README-not-managed.md',sha:gid('9')})

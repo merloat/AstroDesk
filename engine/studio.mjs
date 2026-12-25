@@ -76,11 +76,11 @@ export async function palette(p,root){
  return picked.map(c=>'#'+c.map(x=>x.toString(16).padStart(2,'0')).join(''))
 }
 function cleanText(s){return String(s||'').replace(/<[^>]+>/g,' ').replace(/&nbsp;|\s+/g,' ').trim()}
-export function inspect(db,root){
+export function inspect(db,root,{allowEmpty=false}={}){
  const ready=db.posts.filter(p=>p.status==='ready')
  const notes=[],slugs=new Set(ready.map(p=>p.slug)),titles=new Set()
  const add=(level,issue,detail,o)=>notes.push({level,issue,detail,id:o?.id||'',title:o?.title||''})
- if(!ready.length)add('block','没有可发布文章','先把一篇文章设为可发布。')
+ if(!ready.length&&!allowEmpty)add('block','没有可发布文章','先把一篇文章设为可发布。')
  if(!db.site.url)add('hint','还没设置正式网址','首次部署后填写网址并重新发布，才能生成完整的订阅与站点地图。')
  if(db.site.email)add('notice','邮箱将公开','请确认「关于我」里的联系邮箱适合公开展示。')
  if(db.site.avatar&&!safeFile(join(root,db.site.avatar)))add('block','头像文件不存在','请重新选择头像。')
@@ -99,10 +99,11 @@ export function inspect(db,root){
   if(/\b(?:TODO|TBD|FIXME)\b|待补充|待核实|此处插入|这里填写/.test(cleanText(o.html)))add('hint','可能还有编写标记','请检查文中是否留有待补充或待核实的文字。',o)
   for(const a of o.html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)){
    links++;try{
-    const u=new URL(a[1])
+    const relative=a[1].startsWith('/')&&!a[1].startsWith('//')
+    const u=new URL(a[1],relative?(db.site.url||'https://astrodesk.invalid'):undefined)
     if(u.protocol==='mailto:')continue
     if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error()
-    if(u.origin===db.site.url&&/^\/posts\//.test(u.pathname)&&!slugs.has(u.pathname.split('/')[2]))add('hint','站内文章链接可能失效',u.pathname+' 不在本次发布清单。',o)
+    if((relative||u.origin===db.site.url)&&/^\/posts\//.test(u.pathname)&&(!/^\/posts\/[^/]+\/?$/.test(u.pathname)||!slugs.has(u.pathname.split('/')[2])))add('hint','站内文章链接可能失效',u.pathname+' 不在本次发布清单。',o)
     if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
    }catch{add('hint','有链接格式异常','请在编辑器内检查链接。',o)}
   }

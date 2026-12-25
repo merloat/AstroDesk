@@ -369,3 +369,9 @@ body[data-theme=bamboo]{
 :is([data-theme=wheat],[data-theme=bamboo]) ::selection{background:var(--selected);color:var(--text)}
 @media(max-height:740px){.modes{padding-top:8px}.modes>small{padding-bottom:4px}.sidebottom{padding-top:4px}.navgroup{margin-top:10px}aside#sidebar{padding-bottom:10px}}
 
+
+/* Keep the same aligned menu above modal sheets as in the main settings. */
+#linkPost-list{z-index:42}
+#account button[hidden]{display:none}
+#saved button.link{padding:2px 6px;min-height:26px}
+#saved{white-space:nowrap}

@@ -1,3 +1,7 @@
+import {projectAddress} from './engine/pages.mjs';
+import {normalizeLink} from './engine/link.mjs';
+import {MAX_POST_HTML,truncate} from './engine/limits.mjs';
+import releaseInfo from './package.json';
 import {enhancePicker,closePicker} from './picker.js';
 import {Editor} from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -29,12 +33,22 @@ const pages={home:['文章','NotebookPen'],media:['素材库','Picture'],trash:[
 const posts=()=>db.posts.filter(p=>p.status!=='trash');
 const ready=()=>db.posts.filter(p=>p.status==='ready');
 const pick=id=>db.posts.find(p=>p.id===id);
-let toastID;
+let toastID,composing=false,closing=false;
+document.addEventListener('compositionstart',()=>{composing=true},true);
+document.addEventListener('compositionend',()=>{composing=false},true);
+function pauseEditing(){
+ if(composing||editor?.view?.composing)throw Error('请先确认输入法中的文字，再切换或退出。');
+ const shell=$('#shell'),previous=shell.inert;
+ if(shell.contains(document.activeElement))document.activeElement.blur();
+ shell.inert=true;
+ return ()=>{shell.inert=previous};
+}
 function toast(s,error=false){clearTimeout(toastID);const t=$('#toast');t.className='show '+(error?'error':'');t.innerHTML=ic(error?'TriangleAlert':'CheckCircle2',18)+'<span>'+esc(s)+'</span>';toastID=setTimeout(()=>{t.className=''},error?6800:3000)}
 function error(e){toast(e.message||String(e),true)}
 async function busy(message,f){if(preparing)throw Error('上一步还在进行。');preparing=true;html('#wait',`<div class="busy"><b class="spin"></b>${esc(message)}</div>`);try{return await f()}finally{html('#wait','');preparing=false}}
 function show(title,body,foot='',cls=''){closePicker();$('#shell').inert=true;html('#overlay',`<section class="modal ${cls}"><div class="modalhead"><h2>${esc(title)}</h2>${btn('close','','X','clear','关闭')}</div><div class="modalbody">${body}</div>${foot?'<footer>'+foot+'</footer>':''}</section>`)}
-function close(){$('#shell').inert=false;html('#overlay','');mediaFor=''}
+let chosenBackup=null;
+function close(){chosenBackup=null;closePicker();$('#shell').inert=false;html('#overlay','');mediaFor=''}
 let confirmResolve;
 function ask(title,msg,yes='确认',danger=false){
  return new Promise(resolve=>{confirmResolve=resolve;$('#overlay').inert=true;$('#shell').inert=true;html('#confirm',`<section class="modal confirm"><div class="modalbody"><div class="bubble ${danger?'red':''}">${ic(danger?'TriangleAlert':'Info',24)}</div><h2>${esc(title)}</h2><p>${esc(msg)}</p></div><footer>${btn('no','取消')}${btn('yes',yes,'',danger?'danger':'primary')}</footer></section>`);$('#confirm button').focus()})
@@ -87,7 +101,7 @@ function editPost(post){
  <div class="field"><span>封面图</span><div id="postCover"></div></div><div id="coverDesc" class="${post.cover?'':'hide'}">${input('coverAlt','封面说明',post.coverAlt||'','向看不见图片的读者描述画面','','maxlength="240"')}</div>
  ${area('summary','文章摘要',post.summary,'留空时自动摘取正文','maxlength="500" rows="3"')}
  ${input('category','分类',post.category,'例如，生活','', 'maxlength="36"')}
- ${input('tags','标签',post.tags.join('，'),'旅行，摄影','用逗号分开，最多 16 个')}
+ ${input('tags','标签',post.tags.join('，'),'旅行，摄影','最多 16 个，每个 36 字，用逗号分开')}
  ${input('date','文章日期',post.date,'','仅控制显示和排序','type="date"')}
  ${input('slug','文章网址',post.slug,'自动生成','只用英文、数字和短横线。发布后修改会改变链接。','maxlength="90" autocapitalize="off"')}
  </aside></div>`);
@@ -99,6 +113,12 @@ function editPost(post){
   onUpdate:()=>{changed();countWords()},onTransaction:()=>queueMicrotask(formatActive)});
  $$('.format button').forEach(b=>b.onmousedown=e=>e.preventDefault());
  $$('.editing input,.editing textarea').forEach(el=>el.oninput=changed);
+ $('#tags').addEventListener('input',()=>{
+  const tags=val('tags').split(/[,，、]/).map(s=>s.trim()).filter(Boolean),hint=$('#tags').nextElementSibling;
+  const over=new Set(tags).size>16||tags.some(t=>truncate(t,36)!==t);
+  hint.classList.toggle('redtext',over);
+  hint.textContent=over?'标签超限，只会保存前 16 个，每个最多 36 字。':'最多 16 个，每个 36 字，用逗号分开';
+ });
  $('#slug').onblur=()=>{let v=val('slug').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');if(!v||db.posts.some(p=>p.id!==current.id&&p.slug===v&&p.status!=='trash')){v=current.slug;toast('网址为空、重复或格式不对，已保留原网址。',true)}$('#slug').value=v;changed()};
  $('.scroll').onclick=e=>{if(e.target.matches('.scroll,.page,#composer'))editor.commands.focus('end')};
  $('#composer').addEventListener('dblclick',e=>{if(e.target.matches('img')&&editor.isActive('image'))pictureAlt()});countWords();if(!post.title)$('#postTitle').focus();
@@ -114,7 +134,14 @@ function format(kind){
  if(kind==='image'){if(editor.isActive('image'))return pictureAlt();return choose('body')}
  if(kind==='link'){
   const href=editor.getAttributes('link').href||'';
-  show('插入链接',input('linkText','显示文字',editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to),'可留空')+input('linkURL','网址',href,'https://example.com'),(href?btn('unlink','移除链接','Unlink'):'')+btn('close','取消')+btn('applyLink','确定','','primary'));$('#linkURL').focus();return
+  show('插入链接',input('linkText','显示文字',editor.state.doc.textBetween(editor.state.selection.from,editor.state.selection.to),'可留空')+input('linkURL','网址',href,'https://example.com 或 /posts/my-story/')+label('或选择本站文章',`<select id="linkPost"><option value="">选择文章…</option>${ready().filter(o=>o.id!==current.id).map(o=>`<option value="${esc(o.slug)}">${esc(o.title)} · /posts/${esc(o.slug)}/</option>`).join('')}</select>`,'只列出已设为可发布的其他文章。'),(href?btn('unlink','移除链接','Unlink'):'')+btn('close','取消')+btn('applyLink','确定','','primary'));
+  const sync=enhancePicker($('#linkPost'));let autoTitle='';
+  $('#linkPost').onchange=()=>{
+   const post=ready().find(o=>o.slug===val('linkPost'));
+   if(post){$('#linkURL').value='/posts/'+post.slug+'/';if(!val('linkText')||val('linkText')===autoTitle)$('#linkText').value=autoTitle=post.title}
+  };
+  $('#linkURL').oninput=()=>{$('#linkPost').value='';sync()};
+  $('#linkURL').focus();return
  }
  const chain=editor.chain().focus();
  const method={undo:'undo',redo:'redo',bold:'toggleBold',italic:'toggleItalic',strike:'toggleStrike',bullet:'toggleBulletList',ordered:'toggleOrderedList',quote:'toggleBlockquote',code:'toggleCodeBlock',rule:'setHorizontalRule'};
@@ -123,7 +150,7 @@ function format(kind){
 function updateEditStatus(){
  if(!current)return;
  const ready=current.status==='ready';
- html('#saved',esc(saveIssue|| (savePending?'保存中…':dirty?'等待保存':pick(current.id)?'已存到本机':'自动保存')));
+ html('#saved',saveIssue?esc(saveIssue)+' '+btn('rescue','导出全文','FileDown','link'):esc(savePending?'保存中…':dirty?'等待保存':pick(current.id)?'已存到本机':'自动保存'));
  html('#editorLabel',`<span class="badge ${current.status}">${labels[current.status]}</span>`);
  html('#readybutton',btn('toggleReady',ready?'移回草稿':'设为可发布',ready?'RotateCcw':'Check',ready?'':'primary'));
 }
@@ -139,6 +166,10 @@ async function savePost(manual=false,ensure=false){
  if(!dirty&&!manual&&!ensure)return;
  if(!dirty&&pick(current.id)&&!manual)return;
  const data=formPost(),v=version;
+ if(data.html.length>MAX_POST_HTML){
+   saveIssue='正文过长，未保存';dirty=true;updateEditStatus();
+   throw Error('正文超过单篇容量。请点「导出全文」保留内容，再拆分为多篇。');
+ }
  if(data.status==='ready'&&(!data.title||(!editor.getText().trim()&&!data.html.includes('<img')))){data.status=current.status='draft';toast('标题或正文为空，已转为草稿。',true)}
  savePending=call('savePost',{post:data,manual,rev:db.rev}).then(res=>{
   db=res;if(v===version){current={...pick(data.id)};dirty=false;saveIssue=''}sidebar();
@@ -152,7 +183,7 @@ async function toggleReady(){
  await savePost(true);
  if(current.status==='ready'){
  show('已加入发布清单',`<p>《${esc(current.title)}》已保存在本机。你可以继续修改，准备好后到「发布与连接」发布整个网站。</p>`,btn('close','继续写作')+btn('go:publish','查看发布清单','CloudUpload','primary'));
- }else toast('已移回本地草稿。线上网站不会立即改变。');
+ }else toast('已移回草稿。要撤下已上线的文章，请到「发布与连接」核对待撤下的网址。');
 }
 async function history(){
  await savePost(false,true);versions=await call('history',{id:current.id});
@@ -169,7 +200,7 @@ async function mediaList(where){
  library=await call('listMedia');
  html(where,library.length?`<div class="library">${library.map((m,i)=>`<button class="asset" data-do="asset:${i}"><img loading="lazy" src="${m.src}" alt="素材 ${i+1}"><small>${m.src.includes('scene')?'内置插画':'本地图片'}　${size(m.bytes)}</small></button>`).join('')}</div>`:empty('添加第一张图片','导入后可用于封面、文章和头像。','','Picture'))
 }
-async function media(){head('素材库',btn('import','导入图片','Plus','primary'));html('#body',`<div class="content">${section('本地图片','导入后自动压缩并移除拍摄位置等元数据，原图保持不变。只有网站引用的图片会随站点发布。')}<div id="mediaList"></div></div>`);await mediaList('#mediaList')}
+async function media(){head('素材库',btn('import','导入图片','Plus','primary'));html('#body',`<div class="content">${section('本地图片','导入后自动压缩并移除拍摄位置等元数据，原图保持不变。支持 GIF 和 WebP 动图，最多 300 帧，合计不超过 4800 万像素。只有引用的图片会随站点发布。')}<div id="mediaList"></div></div>`);await mediaList('#mediaList')}
 async function choose(type){
  mediaFor=type;show(type==='body'?'插入图片':type==='avatar'?'选择头像':'选择封面',`<div class="row">${btn('import','从 Mac 导入','ImagePlus','primary')}<span class="muted">或从下方选取</span></div><div id="pickList"></div>`,'','picker');
  await mediaList('#pickList');
@@ -248,7 +279,7 @@ function tokenControl(k){
 }
 function renderConnection(){
  const k=service(),v=db.connections[k],t=connTab;
- if(t==='log')return pane('远端操作记录',db.publishLog.length?db.publishLog.map(l=>`<div class="hist"><div><b>${esc(ops[l.action])} · ${esc(l.target)}</b><small>${fmt(l.time)}　${l.ids.length} 篇${l.pending?'　上线状态待确认':''}</small></div>${l.url?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink'):''}</div>`).join(''):empty('没有提交记录','本机完成的站点同步与发布提交会显示在这里。','','History'),'History');
+ if(t==='log')return pane('远端操作记录',db.publishLog.length?db.publishLog.map(l=>`<div class="hist"><div><b>${esc(ops[l.action])} · ${esc(l.target)}</b><small>${fmt(l.time)}　${l.ids.length} 篇${l.withdrawn?.length?'　撤下 '+l.withdrawn.length+' 个网址':''}${l.pending?'　上线状态待确认':''}</small></div>${l.url?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink'):''}</div>`).join(''):empty('没有提交记录','本机完成的站点同步与发布提交会显示在这里。','','History'),'History');
  const gh=t==='gh',cf=t==='cf',domain=t==='domain';
  let fields='',links='',buttons='',desc='',title='',guide='';
  if(cf||domain){
@@ -256,7 +287,7 @@ function renderConnection(){
   desc=cf?'适合首次上线。选择直接上传项目，星笺会生成网站并上传静态文件，无需 GitHub。':'先发布到 Cloudflare Pages，再将你已拥有的域名关联到这个项目。';
   guide='令牌需要账户的 Cloudflare Pages 编辑权限。'+(domain?'自动添加 DNS 还需要区域读取和 DNS 编辑权限。':'填写令牌后点「连接并获取项目」，再选择已有项目或输入新项目名。');
   fields=`<div class="two">${input('accountId','账户 ID',v.accountId,'仅一个账户时可自动查找') }${input('project','Pages 项目名',v.project,'例如 my-first-blog')}</div>`;
-  if(projects.length)fields+=label('选择已有项目',`<select id="chooseProject"><option value="">选择一个项目…</option>${projects.map(o=>`<option value="${esc(o.name)}">${esc(o.name)} · ${o.direct?'直接上传':'Git 集成'}</option>`).join('')}</select>`);
+  if(projects.some(o=>o.accountId===v.accountId))fields+=label('选择已有项目',`<select id="chooseProject"><option value="">选择一个项目…</option>${projects.filter(o=>o.accountId===v.accountId).map(o=>`<option value="${esc(o.name)}">${esc(o.name)} · ${o.direct?'直接上传':'Git 集成'}</option>`).join('')}</select>`);
   if(domain){
    fields+=`<div class="two">${input('domain','自定义域名',v.domain,'blog.example.com')}${input('zoneId','区域 ID（选填）',v.zoneId,'可自动查找')}</div>`;
    fields+=hint('先绑定域名，再添加解析。外部 DNS 请到域名服务商新增 CNAME，指向项目的实际 pages.dev 地址。根域名需先将区域托管至 Cloudflare。');
@@ -264,7 +295,7 @@ function renderConnection(){
    links=btn('setDomain','设为网站正式地址','Globe','link')+btn('web:cfHelp','域名指南','ArrowUpRight','link');
   }else{
    buttons=services('cfTest','RefreshCw')+services('cfCreate','Plus')+services('cfDeploy','CloudUpload',true);
-   links=btn('tab:domain','绑定域名','Globe','link')+btn('web:cfPanel','打开控制台','ArrowUpRight','link')+(cfURL?btn('setDomain','使用 Pages 网址','Globe','link'):'');
+   links=btn('tab:domain','绑定域名','Globe','link')+btn('web:cfPanel','打开控制台','ArrowUpRight','link')+btn('setDomain','使用 Pages 网址','Globe','link','',cfURL?'':'hidden');
   }
  }else if(gh){
   title='GitHub 源码仓库';desc='同步可独立构建的 Astro 源码。支持空仓库和由星笺管理的仓库，采用本机向远端单向同步。';
@@ -281,6 +312,10 @@ function renderConnection(){
   <div class="filepick">${input('keyPath','SSH 私钥位置（可选）',v.keyPath,'默认使用已有密钥或 SSH 代理')}${btn('pickKey','选择','FolderOpen')}</div>`;
   buttons=services('sshTest','RefreshCw')+services('sshPush','Upload',true);
  }
+ const channel=gh?'ghPush':cf?'cfDeploy':t==='ssh'?'sshPush':'';
+ if(channel&&((channel==='sshPush'&&db.sftpState)||db.publishLog.some(e=>e.action===channel&&e.ids?.length))){
+  links+=btn('retire:'+channel,'核对待撤下的文章','ArchiveRestore','link')
+ }
  const msg=publishedMessage[t];
  return pane(title,`${hint(guide,'ShieldCheck')}${t!=='ssh'?tokenControl(k):''}${fields}<div class="row wrap links">${links}</div>${divider()}
  <div class="row wrap actions">${buttons}</div>${msg?`<div class="result ${msg.error?'failed':''}">${esc(msg.message)}${msg.url?btn('visit:'+encodeURIComponent(msg.url),'打开','ExternalLink','link'):''}</div>`:''}`,gh?'Folder':cf?'Cloud':domain?'Globe':'Server',desc);
@@ -293,12 +328,28 @@ function checklist(){
  ${hint('只有点下对应操作才会连接远端。令牌可选存入钥匙串，其他连接参数保存在本机。','Lock')}</div>`
 }
 function publish(){
+ if(!cfURL)cfURL=projectAddress(db.connections.cf,{},projects,db.publishLog);
  head('发布与连接',btn('wizard','连接指南','HelpCircle','clear')+previewBtn()+btn('save','保存配置','Save'));
  html('#body',`<div class="content publishing"><div class="tabs">${Object.entries(tabTitles).map(([k,t])=>btn('tab:'+k,t,'','tab '+(connTab===k?'active':''))).join('')}</div><div class="publishgrid"><div id="account">${renderConnection()}</div>${checklist()}</div></div>`);
  $$('#account select').forEach(enhancePicker);
- $('#account').oninput=e=>{if(e.target.id==='token'){ephemeral[service()]=e.target.value;if(service()==='gh')repos=[];else{projects=[];cfURL=''}}else{connDirty=true;if(e.target.id==='project'||e.target.id==='accountId')cfURL=''}delete publishedMessage[connTab];$('#account .result')?.remove()};
+ function updateAddress(){
+  cfURL=projectAddress({accountId:val('accountId').trim(),project:val('project').trim()},{},projects,db.publishLog)
+  const b=$('#account [data-do="setDomain"]');if(b&&connTab==='cf')b.hidden=!cfURL;
+ }
+ $('#account').oninput=e=>{
+  const id=e.target.id;
+  if(id==='token'){ephemeral[service()]=e.target.value;if(service()==='gh')repos=[];else projects=[]}
+  else connDirty=true;
+  if(service()==='cf'&&['accountId','project','token'].includes(id)){
+   if(id!=='project'){
+    projects=[];$('#chooseProject-trigger')?.closest('label')?.remove();
+   }
+   updateAddress()
+  }
+  delete publishedMessage[connTab];$('#account .result')?.remove()
+ };
  if($('#chooseRepo'))$('#chooseRepo').onchange=e=>{const r=repos[e.target.value];if(r){for(const f of ['owner','repo','branch'])$('#'+f).value=r[f];connDirty=true;}};
- if($('#chooseProject'))$('#chooseProject').onchange=e=>{if(e.target.value){$('#project').value=e.target.value;cfURL=projects.find(p=>p.name===e.target.value)?.domain||'';connDirty=true}};
+ if($('#chooseProject'))$('#chooseProject').onchange=e=>{if(e.target.value){$('#project').value=e.target.value;updateAddress();connDirty=true}};
 }
 async function saveConn(){
  const k=service();if(k==='log')return;
@@ -310,11 +361,11 @@ async function saveConn(){
 function uploadNote(){
  return '本次包含 '+ready().length+' 篇文章、站点公开资料和引用图片。草稿、示例及未使用的素材不上传。'+(db.site.email?' 联系邮箱也将公开。':'')+'\n'+ready().map(o=>'• '+o.title).join('\n')
 }
-async function remote(action){
+async function remote(action,retire=false){
  await saveConn();const k=service(),p={...db.connections[k]},t=connTab;
  const sendSite=['ghPush','sshPush','cfDeploy'].includes(action);
  if(k!=='ssh'&&!ephemeral[k]&&!tokens[k])throw Error('请先填写访问令牌，或从本机钥匙串中读取。');
- if(sendSite&&!ready().length)throw Error('还没有可发布的文章。请先在编辑器右上角设置。');
+ if(sendSite&&!ready().length&&!retire)throw Error('还没有可发布的文章。如需撤下最后一篇，请选择「核对待撤下的文章」。');
  const notes={
   ghCreate:`将在 ${p.owner||'当前账号'} 创建私有空仓库 ${p.repo||'（未填）'}。不上传文章。`,
   ghPush:`将提交到 ${p.owner||'当前账号'}/${p.repo} 的 ${p.branch||'默认'} 分支。公开仓库中的源码可被所有人看到。旧版托管文件将更新或从最新提交移除，历史保留。若已配置自动部署，也可能触发上线。`,
@@ -327,19 +378,41 @@ async function remote(action){
  if(['cfCreate','cfDeploy','cfDomain','cfDNS'].includes(action)&&(!p.project||!p.accountId))throw Error('请先连接并获取项目，再输入或选取 Pages 项目名。');
  if(['cfDomain','cfDNS','cfCheck'].includes(action)&&!p.domain)throw Error('请填写要绑定的域名。');
  if(['ghCreate','ghPush'].includes(action)&&!p.repo)throw Error('请选择或填写仓库名称。');
- if(sendSite){const review=await call('preflight');if(review.blocked)return auditView(review);const count=review.notes.filter(n=>n.level==='hint').length;if(count)notes[action]+='\n发布检查发现 '+count+' 项建议，可取消后查看「发布检查」。'}
- if(notes[action]&&!await ask(ops[action]+'？',notes[action]+'\n服务商可能按你的账户套餐计量或收费，星笺无法预估费用。'+(sendSite?'\n\n'+uploadNote():''),'确认'+ops[action]))return;
+ let plan=null;
+ if(retire||action==='cfDeploy'||action==='ghPush'){
+   if(!sendSite)throw Error('请选择要核对的发布渠道。');
+   plan=await call('withdrawPlan',{channel:action,rev:db.rev,ifNeeded:!retire});
+   if(retire&&!plan)throw Error('请重新核对待撤下的网址。');
+ }
+ if(plan){
+   retire=true;
+   const urls=plan.removed.map(slug=>'• /posts/'+slug+'/').join('\n')
+   const legacy=plan.legacy?'\n旧版记录未保留完整路径，以下网址按本地文章推算。请先核对线上目标与旧网址。':''
+   const effects=action==='sshPush'?'核对服务器上的原文后，文章会替换为下线提示。旧图片和缓存可能仍可访问。':action==='ghPush'?'更新仓库当前分支，历史提交保留。网站是否下线取决于托管平台部署结果。':'重新部署该 Pages 项目。旧部署和缓存可能仍可访问。'
+   if(!await ask('核对 '+plan.removed.length+' 个待撤下的网址','站点「'+db.site.title+'」\n目标　'+plan.target+legacy+'\n\n'+urls+'\n\n'+effects+'\n本次也会更新其余 '+ready().length+' 篇可发布文章和网站资料。','继续核对'))return;
+   notes[action]+='\n\n本次将撤下 '+plan.removed.length+' 个文章网址。'+(!ready().length?'站点将不再显示文章，主页和关于页仍公开。':'')
+ }
+ if(sendSite&&ready().length){const review=await call('preflight');if(review.blocked)return auditView(review);const count=review.notes.filter(n=>n.level==='hint').length;if(count)notes[action]+='\n发布检查发现 '+count+' 项建议，可取消后查看「发布检查」。'}
+ if(notes[action]&&!await ask(retire?'确认撤下并更新网站？':ops[action]+'？',notes[action]+'\n服务商可能按你的账户套餐计量或收费，星笺无法预估费用。'+(sendSite?'\n\n'+uploadNote():''),retire?'确认撤下并更新':'确认'+ops[action],retire))return;
  try{
-  const result=await busy(ops[action]+'中…',()=>call(action,{...p,token:ephemeral[k]||'',confirmed:!!notes[action],rev:db.rev}));
+  const payload={...p,token:ephemeral[k]||'',confirmed:!!notes[action],rev:db.rev};
+  if(plan)Object.assign(payload,{withdrawal:plan.token,withdrawConfirmed:true})
+  let result=await busy(ops[action]+'中…',()=>call(action,payload));
+  if(result.claimRequired){
+    if(action!=='ghPush'||!result.claim)throw Error('无法核对仓库身份，请重新选择目标。')
+    if(!await ask('认领旧版星笺仓库？','当前站点「'+db.site.title+'」\n'+result.message+'\n\n请先在 GitHub 核对该仓库确实属于当前站点。认领后会立即执行刚确认的同步。','认领并同步',true))return
+    result=await busy('正在复核仓库并同步…',()=>call(action,{...payload,claim:result.claim}))
+    if(result.claimRequired)throw Error('仓库身份尚未确认，已停止同步。')
+  }
   if(result.db)db=result.db;
-  if(result.repos)repos=result.repos;if(result.projects)projects=result.projects;
+  if(result.repos)repos=result.repos;if(result.projects)projects=result.projects.map(x=>({...x,accountId:result.accountId||p.accountId}));
   const c=db.connections[k];
   if(k==='gh'){if(result.owner)c.owner=result.owner;if(result.branch&&(!c.branch||action==='ghCreate'))c.branch=result.branch}
   if(k==='cf'){
    if(result.accountId)c.accountId=result.accountId;
    if(result.project)c.project=result.project;
    if(result.zoneId)c.zoneId=result.zoneId;
-   cfURL=result.domain?.endsWith('.pages.dev')?result.domain:projects.find(j=>j.name===c.project)?.domain||'';
+   cfURL=projectAddress(c,result,projects,db.publishLog);
   }
   if(!result.db)db=await call('saveConnections',{connections:db.connections,rev:db.rev});
   publishedMessage[t]={message:result.message,url:result.url};publish();toast(result.message);
@@ -350,13 +423,20 @@ async function remote(action){
 async function directory(action,extra={}){
  const dir=await call('pickFolder');if(!dir)return;
  const path=await busy(action==='export'?'正在生成 Astro 源码与静态网页…':'正在保存到新文件…',()=>call(action,{...extra,dir}));
- show('已保存到 Mac',`<p>${action==='export'?'astro 文件夹是完整源码，dist 文件夹可以直接部署到网站根目录。':'文件已保存在你选择的目录。'}</p><p class="path">${esc(path)}</p>`,btn('close','完成','','primary'));
+ show('已保存到 Mac',`<p>${action==='export'?'astro 文件夹是完整源码，dist 文件夹可以直接部署到网站根目录。':action==='rescueDraft'?'已导出完整纯文本和含排版的 JSON，图片仍在本机素材库。请妥善保存，拆分后再保存文章。':'文件已保存在你选择的目录。'}</p><p class="path">${esc(path)}</p>`,btn('close','完成','','primary'));
+}
+function reviewBackup(path,info){
+ chosenBackup={path,stamp:info.stamp,rev:db.rev};
+ show('恢复到哪里？',`<h3>${esc(info.title)}</h3><p>${info.posts} 篇文章（含最近删除 ${info.trash} 篇） · ${info.media} 张图片</p>
+ ${hint('建议恢复到新站点。当前站点「'+db.site.title+'」将保留，可以随时切回。','ShieldCheck')}
+ <p>备份不含连接信息、密钥和发布记录。恢复后请核对文章及图片，线上网站不会改变。</p>`,
+ btn('restoreHere','替换当前站点','','link redtext')+btn('close','取消')+btn('restoreNew','恢复到新站点','Plus','primary'));
 }
 function backups(){
  head('备份与恢复',btn('openData','打开数据文件夹','FolderOpen'));
  html('#body',`<div class="content narrow">
  ${pane('整站备份',btn('backup','创建备份','Download','primary'),'Database','保存所有文章、最近删除、示例、图片和博客设置，方便换电脑或恢复。备份为未加密的 JSON，不含连接配置、令牌和历史版本。')}
- ${pane('恢复整站',btn('restore','选择星笺备份','ArchiveRestore'),'RotateCcw','用备份替换本机文章和网站设置。恢复前自动保留当前备份，连接参数与发布记录将重置。')}
+ ${pane('恢复整站',btn('restore','选择星笺备份','ArchiveRestore'),'RotateCcw','先核对备份内容。建议恢复到独立的新站点，随时可以切回原站。')}
  ${pane('导出网站',btn('export','导出源码和静态网页','FileArchive'),'FileArchive','生成独立 Astro 工程和可直接上线的 dist 文件夹。示例与草稿不导出。单篇文章可在文章列表的更多菜单中导出 Markdown。')}
  ${hint('数据保存在 Mac 的「资源库 / Application Support / AstroDesk2」中。建议将备份另存到独立磁盘，妥善保管。','HardDrive')}</div>`)
 }
@@ -366,29 +446,48 @@ function guide(){
  html('#body',`<div class="content narrow guide">${section('欢迎来到星笺','左上角可以切换站点或导入旧版博客。写作、内置主题和预览支持离线使用，在线目录和 AI 接口按需连接。')}
  ${parts.map(([key,t,d],i)=>`<button class="step" data-do="go:${key}"><b>${i+1}</b><div><h3>${esc(t)}</h3><p>${esc(d)}</p></div>${ic('ChevronRight')}</button>`).join('')}
  <p class="muted">⌘N 写文章　 ⌘S 保存　 ⌘P 预览　 ⌘F 搜索　 ⌘, 网站设置</p>
- <div class="row">${btn('web:astro','Astro 官方文档','ExternalLink','link')}<span class="spacer"></span><small>星笺 2.0 RC　·　Astro 7.5.3</small></div></div>`)
+ <div class="row">${btn('web:astro','Astro 官方文档','ExternalLink','link')}<span class="spacer"></span><small>星笺 ${esc(releaseInfo.version.replace(/-rc\./i,' RC'))}　·　Astro ${esc(releaseInfo.dependencies.astro)}</small></div></div>`)
 }
 async function flush(){
- if(page==='edit'){await savePost(false);if(dirty)await savePost(false)}
+ if(page==='edit'){
+  while(dirty||savePending){
+   if(!current||editor?.isDestroyed)throw Error('文章尚未保存，请返回编辑器再试。');
+   await savePost(false);
+  }
+ }
  if(settingDirty)await saveSettings();
  if(connDirty)await saveConn();
 }
-window.flushBeforeClose=async()=>{try{if(preparing||confirmResolve)return false;await flush();return true}catch(e){error(e);return false}};
-async function go(k,post){
- if(moving)return;moving=true;
+window.flushBeforeClose=async()=>{
+ if(preparing||confirmResolve||moving||closing)return false;
+ let resume;
  try{
-  await flush();closePicker();close();html('#popup','');catalogSerial++;clearTimeout(gSearchTimer);if(editor){editor.destroy();editor=null}document.body.classList.remove('zen');current=null;dirty=false;
+  closing=true;resume=pauseEditing();
+  await flush();
+  if(dirty||savePending||composing)throw Error('仍有未保存的文字，请稍后再试。');
+  return true
+ }catch(e){closing=false;resume?.();error(e);return false}
+};
+async function go(k,post){
+ if(moving||closing)return;moving=true;
+ let resume;
+ try{
+  resume=pauseEditing();
+  await flush();
+  if(dirty||savePending)throw Error('请等待文章保存完成。');
+  resume();resume=null;
+  closePicker();close();html('#popup','');catalogSerial++;clearTimeout(gSearchTimer);if(editor){editor.destroy();editor=null}document.body.classList.remove('zen');current=null;dirty=false;
   if(k!=='ai')aiReturn=null;
   if(k==='domain'){k='publish';connTab='domain'}
   if(k!==page){lastPage=page;q='';if(k==='home')filter='all'}
   page=k;settingDirty=false;connDirty=false;sidebar();$('#body').scrollTop=0;
   if(k==='edit'){editPost(post);return}
   const fn={home,trash:home,media,themes:themePage,settings,publish,ai:aiPage,backup:backups,guide}[k];await fn()
- }finally{moving=false}
+ }finally{resume?.();moving=false}
 }
 async function action(a,el){
  const i=a.indexOf(':'),key=i<0?a:a.slice(0,i),arg=i<0?'':a.slice(i+1);
- if(preparing)return;
+ if(preparing||closing||moving)return;
  if(confirmResolve){if(key==='yes'||key==='no')respond(key==='yes');return}
  switch(key){
   case 'go':return go(arg);
@@ -413,12 +512,17 @@ async function action(a,el){
   case 'format':return format(arg);
   case 'unlink':close();editor.chain().focus().extendMarkRange('link').unsetLink().run();return;
   case 'applyLink':{
-   let link=val('linkURL').trim();if(!link)throw Error('请填写网址。');if(!/^(https?:\/\/|mailto:)/i.test(link))link='https://'+link;
-   try{new URL(link)}catch{throw Error('请检查网址是否正确。')}
+   const link=normalizeLink(val('linkURL'));
+   if(!link)throw Error('请填写完整网址、邮箱链接或以单个 / 开头的站内路径。');
    const text=val('linkText').trim()||link;close();editor.chain().focus().extendMarkRange('link').insertContent({type:'text',text,marks:[{type:'link',attrs:{href:link}}]}).run();return}
   case 'panel':if(document.body.classList.contains('zen')){document.body.classList.remove('zen');$('#panel').classList.remove('hide')}else $('#panel').classList.toggle('hide');return;
   case 'focus':document.body.classList.toggle('zen');el.innerHTML=ic(document.body.classList.contains('zen')?'Minimize2':'Maximize2');return;
-  case 'editorMore':return popup(el,[['exportPost','导出 Markdown','Download'],['go:publish','发布与连接','CloudUpload'],['go:guide','新手指南','BookOpen']]);
+  case 'rescue':{
+   if(!current||!editor)return;
+   const {html,title,...fields}=formPost();
+   return directory('rescueDraft',{title,html,text:editor.getText({blockSeparator:'\n'}),fields})
+  }
+  case 'editorMore':return popup(el,[['exportPost','导出 Markdown','Download'],['rescue','导出未保存的全文','FileDown'],['go:publish','发布与连接','CloudUpload'],['go:guide','新手指南','BookOpen']]);
   case 'history':return history();
   case 'version':{
    if(!await ask('恢复这个版本？','当前版本会先存入历史。恢复的内容将存为草稿。','恢复版本'))return;
@@ -437,8 +541,9 @@ async function action(a,el){
   case 'web':return call('openURL',{url:pagesURL[arg]});
   case 'visit':return call('openURL',{url:decodeURIComponent(arg)});
   case 'remote':return remote(arg);
+  case 'retire':return remote(arg,true);
   case 'setDomain':{
-   await saveConn();const domain=connTab==='domain'?db.connections.cf.domain:projects.find(p=>p.name===db.connections.cf.project)?.domain||cfURL;
+   await saveConn();const domain=connTab==='domain'?db.connections.cf.domain:cfURL||projectAddress(db.connections.cf,{},projects,db.publishLog);
    if(!domain)throw Error('请先填写并确认域名。');
    if(!await ask('设为正式网址？','将把网站地址改为 https://'+domain+'，用于下次发布时生成站点地图和订阅链接。','设为正式网址'))return;
    db=await call('saveSite',{site:{...db.site,url:domain},rev:db.rev});publish();toast('已保存网站地址，请重新发布网站。');return}
@@ -456,8 +561,15 @@ async function action(a,el){
   case 'backup':return directory('backup');
   case 'restore':{
    const file=await call('pickBackup');if(!file)return;
-   if(!await ask('恢复整站备份？','将用下列文件替换本机网站设置和全部文章，清空连接配置和发布记录，关闭 AI 服务。钥匙串中的密钥会保留。当前站点会先备份到数据文件夹的 backups 目录。线上内容不变。\n\n'+file,'恢复整站',true))return;
-   const r=await busy('正在验证并恢复备份…',()=>call('restore',{path:file,rev:db.rev}));db=r.db;clearAIState();ephemeral={gh:'',cf:''};publishedMessage={};projects=[];repos=[];cfURL='';await go('home');toast('恢复成功，原站点备份已保留。');return}
+   const info=await busy('正在读取备份…',()=>call('previewBackup',{path:file,rev:db.rev}));
+   return reviewBackup(file,info)}
+  case 'restoreNew':case 'restoreHere':{
+   if(!chosenBackup)throw Error('请重新选择备份。');
+   const newSpace=key==='restoreNew',request={...chosenBackup,newSpace};
+   if(!newSpace&&!await ask('替换「'+db.site.title+'」？','当前站点的设置、文章与素材将被替换。原站备份、素材与历史保留在本机 backups 文件夹。连接和发布记录会重置，AI 服务会关闭。钥匙串中的密钥和原站的 GitHub 身份会保留。若要导入另一个网站，请取消后选择「恢复到新站点」。\n\n'+request.path,'替换当前站点',true))return;
+   const r=await busy('正在验证并恢复备份…',()=>call('restore',request));close();
+   if(newSpace){spaceInfo=null;return switchSpace(r.id)}
+   db=r.db;clearAIState();ephemeral={gh:'',cf:''};publishedMessage={};projects=[];repos=[];cfURL='';await go('home');toast('恢复成功，原站点备份已保留。');return}
   case 'export':await flush();if(!ready().length)throw Error('请先在编辑器中将文章设为可发布。');return directory('export');
   case 'close':close();return;
   default:return extraAction(key,arg,el)
@@ -470,7 +582,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('mousedown',e=>{if(!e.target.closest('.menu'))html('#popup','');if(e.target.closest('.drag')&&!e.target.closest('button,input'))call('drag').catch(()=>{})});
 document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!e.isComposing&&!preparing){
+ if(e.key==='Escape'&&!e.isComposing&&!preparing&&!moving&&!closing){
   if(confirmResolve)respond(false);else if($('.menu'))html('#popup','');else if($('.modal'))close();else if(document.body.classList.contains('zen'))document.body.classList.remove('zen');else if(page==='edit')go('home').catch(error);
  }
  if(e.key==='Enter'&&!e.isComposing){if(e.target.matches('.entry'))e.target.click();else if(e.target.id==='postTitle'){e.preventDefault();editor.commands.focus('start')}else if(e.target.id==='linkURL')action('applyLink').catch(error)}
@@ -553,7 +665,43 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  await go('home');await action('edit:'+id);check(editor.getHTML().includes('在湖边'),'reopen');await action('preview');await wait(600);await shot('article');close();
  await go('home');await action('layout:grid');setMode('dark');sidebar();await shot('dark');await action('mode:auto');
  await action('go:backup');await action('go:guide');check(!!$('.step'),'guide');
- await action('spaces');check(!!$('.spaces'),'site selector');await action('newSpace');$('#spaceTitle').value='新的独立站点';$('#spaceSample').checked=false;await action('createSpace');check(!db.posts.length&&db.site.title==='新的独立站点','isolated new workspace');check(!(await call('aiLoad')).enabled,'API preferences isolated');await action('spaces');$('#toast').className='';await shot('spaces');await action('space:main');check(db.posts.length===4,'return to initial workspace');await call('testDone',{ok:true,report})
+ await action('spaces');check(!!$('.spaces'),'site selector');await action('newSpace');$('#spaceTitle').value='新的独立站点';$('#spaceSample').checked=false;await action('createSpace');check(!db.posts.length&&db.site.title==='新的独立站点','isolated new workspace');check(!(await call('aiLoad')).enabled,'API preferences isolated');await action('spaces');$('#toast').className='';await shot('spaces');await action('space:main');check(db.posts.length===4,'return to initial workspace');
+ await go('edit',newPost());
+ const newId=current.id,first=pick(id),tag='春'.repeat(35)+'🌱';
+ $('#postTitle').value='站内链接与自动保存';$('#tags').value=tag;
+ editor.commands.setContent('<p>这是一篇介绍。</p>');changed();
+ editor.commands.focus('end');await wait(80);
+ await action('format:link');check($('#linkPost-trigger'),'article picker');
+ $('#linkPost-trigger').click();await wait(120);
+ const row=$('#linkPost-list [data-index="1"]');
+ const rect=row.getBoundingClientRect();
+ check(row.contains(document.elementFromPoint(rect.x+15,rect.y+8)),'visible article picker above modal');
+ await shot('link-picker');
+ row.click();check(val('linkURL')==='/posts/'+first.slug+'/','local URL selected');
+ await action('applyLink');await savePost(true);
+ check(pick(newId).html.includes('href="/posts/'+first.slug+'/"')&&pick(newId).tags[0]===tag,'link and complete emoji saved through native bridge');
+ await go('guide');check($('#body').textContent.includes('2.0.1 RC3'),'release version');
+ await go('backup');reviewBackup('example.json',{title:'恢复预览',posts:5,trash:1,media:3,stamp:'example'});
+ check(!!$('#overlay .primary[data-do="restoreNew"]')&&$('.modalbody').textContent.includes('3 张图片'),'default to restore in a new space');
+ await shot('restore-review');
+ const replace=action('restoreHere');check(!!$('#confirm .danger'),'replace needs separate confirmation');
+ respond(false);await replace;check(!!chosenBackup&&!!$('#overlay .modal'),'cancelling replacement preserves choice');close();
+ await go('publish');await action('tab:cf');
+ check(!(await call('withdrawPlan',{channel:'cfDeploy',rev:db.rev,ifNeeded:true})),'no automatic withdrawal on a new site');
+ db.publishLog=[{action:'cfDeploy',target:'test-project',ids:['offline-only'],accountId:'test-acc',url:'https://test-project.pages.dev',time:new Date().toISOString()}];
+ db.connections.cf.accountId='test-acc';db.connections.cf.project='test-project';publish();
+ check(!!$('#account [data-do="retire:cfDeploy"]')&&!$('#account [data-do="setDomain"]').hidden,'withdraw link and published Pages address');
+ $('#accountId').value='different';$('#accountId').dispatchEvent(new Event('input',{bubbles:true}));
+ check($('#account [data-do="setDomain"]').hidden,'previous account address hidden');connDirty=false;cfURL='';db=await call('load');
+ await go('edit',pick(newId));check(editor.getHTML().includes('href="/posts/')&&val('tags')===tag,'reopen local link and emoji');
+ $('#tags').value=tag+'末';$('#tags').dispatchEvent(new Event('input',{bubbles:true}));
+ check($('#tags').nextElementSibling.classList.contains('redtext'),'warn for long tags');
+ $('#tags').value=tag;$('#tags').dispatchEvent(new Event('input',{bubbles:true}));
+ check(!$('#tags').nextElementSibling.classList.contains('redtext'),'emoji fits the tag limit');
+ $('#postTitle').value='退出前的最后一次输入';changed();
+ check(await window.flushBeforeClose()&&$('#shell').inert&&!dirty,'flush blocks edits until close');
+ check((await call('load')).posts.find(p=>p.id===newId).title==='退出前的最后一次输入','last edit persisted');
+ await call('testDone',{ok:true,report})
  }catch(e){await call('testDone',{ok:false,report,error:String(e),stack:String(e.stack).slice(0,1700)})}
 };
 

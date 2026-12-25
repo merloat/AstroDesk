@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import clean from 'sanitize-html';
+import {MAX_POST_HTML,truncate} from './limits.mjs';
+import {normalizeLink,restoreLegacyLinks} from './link.mjs';
 const {join}=path;
-const cut=(v,n=200)=>typeof v==='string'?v.trim().slice(0,n):'';
+const cut=(v,n=200)=>typeof v==='string'?truncate(v.trim(),n):'';
 const values=(v,list,def)=>list.includes(v)?v:def;
 export const id=()=>randomUUID();
 export const uid=s=>createHash('sha256').update(s).digest('hex').slice(0,28);
@@ -12,13 +14,18 @@ export function today(){const d=new Date();return new Date(d-d.getTimezoneOffset
 export const mediaRE=/^\/media\/(?:[a-f0-9]{28}|scene[123])\.(webp|png|jpg)$/;
 const pic=v=>typeof v==='string'&&mediaRE.test(v)?v:'';
 export function html(value) {
-  return clean(String(value||'').slice(0,3000000),{
+  const input=String(value||'').toWellFormed();
+  const tooLong='正文超出单篇大小限制，未覆盖原文。请先导出完整正文，再拆分为多篇。';
+  if(input.length>MAX_POST_HTML)throw Error(tooLong);
+  const result=clean(input,{
     allowedTags:'p h1 h2 h3 h4 strong b em i s u del ul li ol blockquote pre code img a br hr mark'.split(' '),
     allowedAttributes:{a:['href','rel','title'],img:['src','alt','title'],ol:['start']},
     allowedSchemes:['https','http','mailto'],allowProtocolRelative:false,
-    transformTags:{a:(tag,attrs)=>({tagName:'a',attribs:{href:/^(https?:\/\/|mailto:)/i.test(attrs.href)?attrs.href:'',rel:'noopener noreferrer'}})},
+    transformTags:{a:(tag,attrs)=>({tagName:'a',attribs:{href:normalizeLink(attrs.href),rel:'noopener noreferrer'}})},
     exclusiveFilter:f=>f.tag==='img'&&!pic(f.attribs.src),
   });
+  if(result.length>MAX_POST_HTML)throw Error(tooLong);
+  return result.toWellFormed();
 }
 export function siteInfo(s={}) {
   let url=cut(s.url,500).replace(/\/+$/,'');
@@ -65,7 +72,16 @@ export function mediaList(data){
  return [...set].map(x=>x.slice(7));
 }
 export function atomic(file,data){const tmp=file+'.'+id()+'.tmp';fs.writeFileSync(tmp,data,{flag:'wx',mode:0o600});fs.renameSync(tmp,file)}
-export function json(file){return JSON.parse(fs.readFileSync(file,'utf8'))}
+function parseData(text){
+ // Older versions could stop halfway through a surrogate pair. Repair only
+ // the in-memory string before it crosses the Swift JSON bridge.
+ return JSON.parse(text,(key,v)=>{
+  if(typeof v!=='string')return v;
+  const value=v.toWellFormed();
+  return key==='html'?restoreLegacyLinks(value):value;
+ });
+}
+export function json(file){return parseData(fs.readFileSync(file,'utf8'))}
 export function backup(root,db,dir){
  const media={};
  let bytes=0;
@@ -76,20 +92,102 @@ export function backup(root,db,dir){
  const file=join(dir,'星笺备份-'+now().replace(/[:.]/g,'-')+'-'+id().slice(0,4)+'.json');
  fs.writeFileSync(file,JSON.stringify({format:'AstroDesk-1',site:db.site,posts:db.posts,media}),{flag:'wx',mode:0o600});return file;
 }
-export function restore(root,file,db){
- if(!file.endsWith('.json')||fs.statSync(file).size>300000000)throw Error('请选择小于 300 MB 的星笺 JSON 备份。');
- const b=json(file);if(b.format!=='AstroDesk-1'||!Array.isArray(b.posts)||!b.site||!b.media)throw Error('这个文件不是星笺的整站备份。');
- const posts=b.posts.map(postInfo),site=siteInfo(b.site);checkPosts(posts);
- const assets=[];
- for(const [name,base64] of Object.entries(b.media)){
-  if(!mediaRE.test('/media/'+name))throw Error('备份中的图片名称无效。');
-  const data=Buffer.from(base64,'base64');
-  if(!/^scene[123]\.webp$/.test(name)&&name!==uid(data)+'.webp')throw Error('备份中的图片已损坏。');
-  if(data.toString('ascii',0,4)!=='RIFF'||data.toString('ascii',8,12)!=='WEBP')throw Error('备份中的图片格式无效。');
-  assets.push([join(root,'media',name),data]);
+const pendingName='.astrodesk-restore-pending';
+const swaps=['history','media','preview','api-settings.json'];
+
+// The presence of next/studio.json is the rollback marker. A single rename
+// commits the database only after the associated directories are in place.
+// Every recovery step can be restarted after an interrupted worker.
+export function recoverRestore(root){
+ const pending=join(root,pendingName);
+ if(!fs.existsSync(pending))return;
+ const old=join(pending,'old'),next=join(pending,'next');
+ if(![pending,old,next].every(p=>fs.lstatSync(p).isDirectory()))throw Error('恢复目录异常，请保留资料库副本后再检查。');
+ const label=json(join(pending,'transaction.json')).id;
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(label))throw Error('恢复记录异常，请保留资料库副本后再检查。');
+ if(fs.existsSync(join(next,'studio.json'))){
+  for(const name of swaps){
+   const staged=join(next,name),live=join(root,name),saved=join(old,name);
+   if(!fs.existsSync(staged))fs.renameSync(live,staged);
+   if(fs.existsSync(saved))fs.renameSync(saved,live);
+  }
+ }else{
+  // History may refer to pictures absent from the new site. Keep them
+  // together locally, outside the active media library and future exports.
+  const archive=join(root,'backups','恢复前-'+label);
+  fs.mkdirSync(archive,{recursive:true,mode:0o700});
+  for(const name of ['history','media']){
+   const saved=join(old,name);
+   if(fs.existsSync(saved))fs.renameSync(saved,join(archive,name));
+  }
  }
- for(const f of mediaList({site,posts}))if(!Object.hasOwn(b.media,f)&&!fs.existsSync(join(root,'media',f)))throw Error('备份缺少图片。');
- const safety=backup(root,db,join(root,'backups'));
- for(const [dest,d] of assets)if(!fs.existsSync(dest))fs.writeFileSync(dest,d,{flag:'wx'});
- return {site,posts,safety};
+ // Unregister the journal before discarding scratch files, so interrupted
+ // cleanup is never mistaken for an interrupted restore.
+ const retired=join(root,'.astrodesk-restore-done-'+id());
+ fs.renameSync(pending,retired);
+ try{fs.rmSync(retired,{recursive:true,force:true})}catch{}
+}
+
+function readBackup(file,expected){
+ if(!file.endsWith('.json')||fs.statSync(file).size>300000000)throw Error('请选择小于 300 MB 的星笺 JSON 备份。');
+ const bytes=fs.readFileSync(file),stamp=uid(bytes);
+ if(expected!==undefined&&expected!==stamp)throw Error('备份已变化，请重新选择并核对。');
+ const b=parseData(bytes.toString('utf8'));if(b.format!=='AstroDesk-1'||!Array.isArray(b.posts)||!b.site||!b.media)throw Error('这个文件不是星笺的整站备份。');
+ const posts=b.posts.map(postInfo),site=siteInfo(b.site);checkPosts(posts);
+ if(typeof b.media!=='object'||Array.isArray(b.media))throw Error('备份中的素材库格式无效。');
+ for(const f of mediaList({site,posts}))if(!Object.hasOwn(b.media,f))throw Error('备份缺少图片，请重新导出完整备份。');
+ return {site,posts,media:b.media,stamp};
+}
+export function previewBackup(file){
+ const {site,posts,media,stamp}=readBackup(file);
+ return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,stamp};
+}
+export function restore(root,file,db,{stamp,newSpace=false}={}){
+ const {site,posts,media}=readBackup(file,stamp);
+ const restored={version:1,rev:db.rev+1,site,posts,connections:connections(),publishLog:[]};
+ const stage=fs.mkdtempSync(join(newSpace?path.dirname(root):root,'.astrodesk-restore-stage-'));
+ const next=join(stage,'next'),pending=join(root,pendingName);
+ let safety;
+ try{
+  fs.mkdirSync(join(stage,'old'),{mode:0o700});
+  fs.mkdirSync(next,{mode:0o700});
+  for(const name of ['history','media','preview'])fs.mkdirSync(join(next,name),{mode:0o700});
+  for(const [name,base64] of Object.entries(media)){
+   if(!mediaRE.test('/media/'+name)||typeof base64!=='string')throw Error('备份中的图片名称或内容无效。');
+   const data=Buffer.from(base64,'base64');
+   if(!/^scene[123]\.webp$/.test(name)&&name!==uid(data)+'.webp')throw Error('备份中的图片已损坏。');
+   if(data.toString('ascii',0,4)!=='RIFF'||data.toString('ascii',8,12)!=='WEBP')throw Error('备份中的图片格式无效。');
+   fs.writeFileSync(join(next,'media',name),data,{flag:'wx',mode:0o600});
+  }
+  atomic(join(next,'api-settings.json'),JSON.stringify({enabled:false,baseURL:'',model:''}));
+  if(newSpace){
+   const key=id(),dest=join(path.dirname(root),key);
+   fs.mkdirSync(join(next,'backups'),{mode:0o700});
+   atomic(join(next,'studio.json'),JSON.stringify({...restored,rev:0}));
+   fs.renameSync(next,dest);
+   try{fs.rmSync(stage,{recursive:true,force:true})}catch{}
+   return {id:key,title:site.title};
+  }
+  atomic(join(next,'studio.json'),JSON.stringify(restored));
+  atomic(join(stage,'transaction.json'),JSON.stringify({id:id()}));
+  safety=backup(root,db,join(root,'backups'));
+  fs.renameSync(stage,pending);
+ }catch(error){
+  fs.rmSync(stage,{recursive:true,force:true});
+  throw error;
+ }
+ try{
+  for(const name of swaps){
+   const live=join(root,name);
+   if(fs.existsSync(live))fs.renameSync(live,join(pending,'old',name));
+   fs.renameSync(join(pending,'next',name),live);
+  }
+  fs.renameSync(join(pending,'next','studio.json'),join(root,'studio.json'));
+ }catch(error){
+  recoverRestore(root);
+  throw error;
+ }
+ // Commit succeeded. If archiving is interrupted, resume on the next call.
+ try{recoverRestore(root)}catch{}
+ return {db:restored,safety};
 }

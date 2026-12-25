@@ -40,6 +40,8 @@ test-result.json
 id_rsa*
 id_ed25519*
 studio.json
+site-id.txt
+.astrodesk-restore-*
 api-settings.json
 appearance.txt
 favorites.json

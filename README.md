@@ -11,7 +11,7 @@
 
 星笺是一款本地优先的桌面博客管理器。直接在可视化编辑器中写作，星笺会把文章和图片整理成静态网站。没有域名、服务器或 AI 账号，也能在本机写完并预览第一篇文章。
 
-**当前版本为 2.0.1 RC2。** 仓库提供源码和构建步骤。尚未提供经 Apple 公证的安装包。
+**当前版本为 2.0.1 RC3。** [查看更新、备份恢复和撤下文章说明](docs/RC3.md)。本机试用版未经 Apple 公证。
 
 ## 从草稿到发布
 
@@ -35,7 +35,7 @@
 需要 Apple 芯片 Mac、macOS 14 或更新版本、Xcode Command Line Tools 和 npm。验证版本为 Node.js 24.22.3。建议使用 [Node.js 官方 macOS arm64 发行包](https://nodejs.org/dist/v24.22.3/) 中的独立可执行文件，并按发行包提供的校验值核对下载。这个文件会随应用一起打包。
 
 ```sh
-git clone https://github.com/merloat/AstroDesk.git
+# 将配套的 RC3 源码 ZIP 解压后，进入解压目录
 cd AstroDesk
 
 # 如果当前 node 是官方 arm64 独立发行版

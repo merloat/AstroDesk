@@ -32,7 +32,9 @@ export const origin = rootURL(raw.url);
 export function abs(path) { return origin && path ? origin+path : undefined; }
 export function href(post) { return '/posts/'+encodeURIComponent(post.slug)+'/'; }
 export function text(html) {
-  return String(html || '').replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/ig,' ')
+  // Inline marks can split a word in any language. Keep real word and block boundaries.
+  return String(html || '').replace(/<\/?(?:a|strong|b|em|i|s|u|del|code|mark|span)\b[^>]*>/gi,'')
+    .replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/ig,' ')
     .replace(/&lt;/ig,'<').replace(/&gt;/ig,'>').replace(/&quot;/ig,'"')
     .replace(/&#39;|&apos;/ig,"'").replace(/&amp;/ig,'&').replace(/\s+/g,' ').trim();
 }

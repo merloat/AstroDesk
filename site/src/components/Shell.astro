@@ -9,7 +9,7 @@ const banner=theme==='fuwari' ? posts.find(p=>p.cover)?.cover : null;
 const adapted=theme==='blog'||theme==='astropaper';
 const { title, summary, post, path = '/', active, missing = false } = Astro.props;
 const pageTitle = title ? title + ' · ' + site.title : site.title;
-const description = (summary || site.subtitle || site.about || site.title).slice(0, 180);
+const description = Array.from(summary || site.subtitle || site.about || site.title).slice(0, 180).join('');
 const cover = abs(post?.cover || site.avatar);
 const canonical = missing ? undefined : abs(path);
 const navigation = [['/', '首页'], ['/archive/', '归档'], ['/about/', '关于']];

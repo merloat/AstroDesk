@@ -94,7 +94,8 @@ function apiClient(ctx, github = false) {
 // GitHub uses a managed-file manifest. Refuse incoming changes to managed
 // files. Keep every unrelated file and always advance refs without force.
 const marker = '.astrodesk.json'
-const manifestText = files => JSON.stringify({format:'AstroDesk/1', files}) + '\n'
+const validSiteId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
+const manifestText = (files,siteId) => JSON.stringify({format:'AstroDesk/2', siteId, files}) + '\n'
 function blobID(buffer) {
   return createHash('sha1').update('blob ' + buffer.length + '\0').update(buffer).digest('hex')
 }
@@ -116,7 +117,7 @@ async function githubList(api, login) {
     '已连接 GitHub 账号 ' + login + '。暂无候选仓库，请新建私有仓库或检查令牌的仓库范围。'
   return {login,repos,message}
 }
-async function githubSnapshot(api,base,branch,info) {
+async function githubSnapshot(api,base,branch,info,siteId,allowInit) {
   let branches
   try { branches = await api(base + '/branches?per_page=1') }
   catch(error) {
@@ -125,17 +126,18 @@ async function githubSnapshot(api,base,branch,info) {
   }
   check(Array.isArray(branches), '无法确认仓库是否为空。')
   if (!branches.length) {
+    check(allowInit, '目标仓库已为空，无法继续认领或撤下文章。请核对仓库和分支。')
     const defaultBranch = clean(info.default_branch) || 'main'
     check(branch === defaultBranch && (info.size == null || info.size === 0), '空仓库首次同步请使用默认分支 ' + defaultBranch + '，并检查仓库为空。')
     // GitHub cannot create refs directly in an empty repo. PUT the marker
     // once and use that first commit as the parent to avoid ref propagation lag.
-    const initial = Buffer.from(manifestText({}))
+    const initial = Buffer.from(manifestText({},siteId))
     const {commit,content} = await api(base + '/contents/' + marker, 'PUT',
       {message:'Initialize AstroDesk',content:initial.toString('base64')})
     check(!commit?.parents?.length, '仓库在同步期间已有其他提交。为保护已有内容，未上传站点，请先核对仓库。')
     if (Array.isArray(commit?.parents) && isSHA(commit.sha) && isSHA(commit.tree?.sha) &&
         content?.path === marker && content.sha === blobID(initial)) {
-      return {head:commit.sha,baseTree:commit.tree.sha,previous:new Map(),managed:{files:{}}}
+      return {head:commit.sha,baseTree:commit.tree.sha,previous:new Map(),managed:{format:'AstroDesk/2',siteId,files:{}}}
     }
   }
   // Some installations do not return full commit metadata. Retry reads only
@@ -161,11 +163,15 @@ async function githubSnapshot(api,base,branch,info) {
   const raw = await read('/git/blobs/' + mark.sha)
   let managed
   try { managed = JSON.parse(Buffer.from(raw.content,'base64').toString()) } catch {}
-  check(managed?.format === 'AstroDesk/1' && managed.files && typeof managed.files === 'object' && !Array.isArray(managed.files),
+  const legacy = managed?.format === 'AstroDesk/1' && !Object.hasOwn(managed, 'siteId')
+  check((legacy || (managed?.format === 'AstroDesk/2' && validSiteId(managed.siteId))) &&
+    managed.files && typeof managed.files === 'object' && !Array.isArray(managed.files),
     '仓库标记与星笺不匹配，已停止同步。')
+  check(legacy || managed.siteId === siteId,
+    '该 GitHub 分支已绑定其他星笺站点，已停止同步。请切换到原站点或为当前站点选择独立的空仓库。')
   check(Object.keys(managed.files).length || previous.size === 1,
     '初始化标记以外已出现其他文件。请先核对仓库，星笺已停止同步。')
-  return {head,baseTree,previous,managed}
+  return {head,baseTree,previous,managed,legacy}
 }
 async function github(action, p, ctx) {
   const api = apiClient(ctx, true)
@@ -199,8 +205,20 @@ async function github(action, p, ctx) {
     !branch.split('/').some(s=>!s || s.startsWith('.') || s.endsWith('.') || s.endsWith('.lock')), '请检查分支名称。')
   check(!info.archived && !info.disabled && info.permissions?.push !== false, '仓库已只读或缺少写入权限，请核对仓库状态和令牌范围。')
   check(!info.hash_algorithm || info.hash_algorithm === 'sha1','暂不支持预览版 SHA-256 仓库，请使用 GitHub 默认格式的新仓库。')
+  const {siteId,expectedGitHub} = ctx
+  check(validSiteId(siteId),'缺少当前站点标识，已停止同步。请重新打开站点。')
+  const target = {owner,repo,full,branch}
+  if (expectedGitHub != null) {
+    check(clean(expectedGitHub.full).toLowerCase() === full.toLowerCase() && expectedGitHub.branch === branch,
+      '当前仓库或分支与上次发布不一致，已停止撤下。请核对 GitHub 目标。')
+  }
+  if (p.claim != null) check(p.confirmed === true && p.claim.full === full &&
+    p.claim.branch === branch && p.claim.siteId === siteId && isSHA(p.claim.head),
+    '认领目标已变更，请重新核对仓库、分支和站点。')
   const files = await filesFrom(ctx.site, true)
-  const {head,baseTree,previous,managed} = await githubSnapshot(api,base,branch,info)
+  const {head,baseTree,previous,managed,legacy} = await githubSnapshot(api,base,branch,info,siteId,
+    expectedGitHub == null && p.claim == null)
+  if (p.claim != null) check(legacy && p.claim.head === head,'远端版本已变更，请重新核对后再认领。')
   const edits = []
   for (const [name,id] of Object.entries(managed.files)) {
     check(isSource(name) && safePath(name) && isSHA(id) && previous.get(name)?.sha === id && previous.get(name)?.mode === '100644',
@@ -218,6 +236,21 @@ async function github(action, p, ctx) {
     }
     next[name] = blobID(await readFile(file.path))
   }
+  // Upgrade the old manifest in the same commit as the approved sync. The first
+  // pass is read-only. Re-read the remote head and recompute the full diff on
+  // confirmation, even if only the marker needs updating.
+  if (legacy) {
+    const removed = edits.length
+    const updated = Object.keys(next).filter(name=>next[name] !== managed.files[name]).length
+    if (p.claim == null) {
+      const claim = {head,full,branch,siteId,removed,updated}
+      return {...target,claimRequired:true,claim,url:url + '/tree/' + head,
+        message:'旧版仓库尚未绑定站点。请确认 ' + full + ' · ' + branch + '（' + vis + '，版本 ' + head.slice(0,7) +
+          '）属于当前博客。\n认领后会将本分支绑定到当前站点，同时新增或更新 ' + updated + ' 个文件、移除 ' +
+          removed + ' 个旧版受管文件。其他站点将无法同步到此分支。若不确定，请取消并先在 GitHub 核对。'}
+    }
+    check(p.claim.removed === removed && p.claim.updated === updated,'同步清单已变化，请重新确认认领范围。')
+  }
   for (const [name,file] of files) {
     if (next[name] === managed.files[name]) continue
     const content = (await readFile(file.path)).toString('base64')
@@ -225,15 +258,15 @@ async function github(action, p, ctx) {
     check(sha === next[name], '上传期间有文件变化，已停止提交。')
     edits.push({path:name,mode:'100644',type:'blob',sha})
   }
-  if (!edits.length) return {message:'GitHub 已是最新版本。',url,sha:head}
-  edits.push({path:marker,mode:'100644',type:'blob',content:manifestText(next)})
+  if (!edits.length && !legacy) return {...target,message:'GitHub 已是最新版本。',url,sha:head}
+  edits.push({path:marker,mode:'100644',type:'blob',content:manifestText(next,siteId)})
   const tree = (await api(base + '/git/trees','POST',{tree:edits,base_tree:baseTree})).sha
   check(isSHA(tree),'GitHub 未确认站点目录版本。')
   const {sha} = await api(base + '/git/commits','POST',{message:'Sync AstroDesk journal',tree,parents:[head]})
   check(isSHA(sha),'GitHub 未确认提交版本。')
   const result = await api(base + '/git/refs/heads/' + branch, 'PATCH', {sha,force:false})
   check(result?.object?.sha === sha,'GitHub 未确认分支更新，请检查仓库。')
-  return {message:'已同步到' + vis + '仓库 ' + full + ' · ' + branch + '，版本 ' + sha.slice(0,7) + '。',url:url + '/commit/' + sha,sha}
+  return {...target,message:'已同步到' + vis + '仓库 ' + full + ' · ' + branch + '，版本 ' + sha.slice(0,7) + '。',url:url + '/commit/' + sha,sha}
 }
 
 // Cloudflare Pages direct upload follows the asset protocol used by Wrangler.
@@ -367,7 +400,11 @@ async function cloudflare(action,p,ctx) {
   const target = clean(info?.subdomain).toLowerCase()
   check(info?.name === project && /^[a-z0-9-]+\.pages\.dev$/.test(target), '请在 Cloudflare 检查 Pages 项目名和默认域名。')
   if (action === 'cfCreate') return {message:'直接上传项目已创建。首次部署后即可访问 ' + target + '。',domain:target,project}
-  if (action === 'cfDeploy') return deploy(api,base,info,ctx)
+  if (action === 'cfDeploy') {
+    if (ctx.expectedPagesHost != null) check(info.subdomain === ctx.expectedPagesHost,
+      'Pages 正式地址与上次发布不一致，已停止撤下。请重新核对账户和项目。')
+    return deploy(api,base,info,ctx)
+  }
   const domain = siteDomain(p.domain)
   let zoneId = clean(p.zoneId)
   if (action === 'cfDomain') {
@@ -476,6 +513,39 @@ function runSFTP(args, commands, cwd, start=spawn) {
     proc.stdin.end(commands)
   })
 }
+export function sftpTarget(p) {
+  return clean(p.user) + '@' + clean(p.host).toLowerCase() + ':' + Number(p.port || 22) +
+    clean(p.path).replace(/\/+$/,'')
+}
+const validSlug = s => typeof s === 'string' && s.length <= 90 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s)
+const htmlDigest = data => createHash('sha256').update(data).digest('hex')
+const offlinePage = Buffer.from('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
+  '<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>文章已下线</title></head><body><main><h1>文章已下线</h1><a href="/">返回首页</a></main></body></html>\n')
+const offlineDigest = htmlDigest(offlinePage)
+// SFTP has no atomic compare-and-swap. Read back *all* explicitly selected
+// articles first, refuse changed content, then use the normal rename batch.
+// Never delete a remote directory, page, asset or unrecognised file.
+async function verifyRetiredPages(dir,slugs,pages,transfer,dist) {
+  const scratch = await mkdtemp(join(dist,'.astrodesk-review-'))
+  const paths = slugs.map((_,i)=>join(scratch,String(i)))
+  try {
+    const reads = slugs.map((slug,i)=>'get "./posts/'+slug+'/index.html" "' + i + '"')
+    try { await transfer(['cd "' + dir + '"',...reads,'bye',''].join('\n'),scratch) }
+    catch (error) { throw new Error('无法读取需要撤下的旧文章，上传已暂停。' + error.message) }
+    for (const [i,path] of paths.entries()) {
+      const info = await lstat(path).catch(()=>null)
+      check(info?.isFile() && info.size <= 25*MiB,'旧文章文件不符合上次上传记录，已停止撤下。')
+      const hash = htmlDigest(await readFile(path))
+      // Retrying after a partial batch can encounter an already retired page.
+      check(hash === pages[slugs[i]] || hash === offlineDigest,
+        '服务器上的 /posts/' + slugs[i] + '/ 已被其他操作修改。为保护远端内容，本次没有上传。')
+    }
+  } finally {
+    for (const path of paths) await unlink(path).catch(()=>{})
+    await rmdir(scratch).catch(()=>{})
+  }
+}
 async function sftp(action,p,ctx) {
   const host = clean(p.host).toLowerCase(), user = clean(p.user), port = Number(p.port || 22)
   const dir = clean(p.path).replace(/\/+$/,'')
@@ -498,30 +568,67 @@ async function sftp(action,p,ctx) {
   }
   commands.push('pwd')
   const push = action === 'sshPush'
+  const target = sftpTarget(p)
+  const pages = Object.create(null)
+  const retired = p.retireSlugs ?? []
+  const stub = '.astrodesk-offline-' + randomUUID() + '.html'
+  let retained = 0
   let count = 0
   if (push) {
+    check(validSiteId(ctx.siteId),'缺少当前站点标识，已停止上传。请重新打开站点。')
+    check(Array.isArray(retired) && retired.every(validSlug) && new Set(retired).size === retired.length,
+      '待撤下的文章地址有误，请重新核对。')
+    const prev = ctx.previousSFTP
+    if (prev?.target === target && prev.siteId === ctx.siteId) {
+      for (const [slug,hash] of Object.entries(prev.pages || {})) {
+        if (validSlug(slug) && /^[0-9a-f]{64}$/.test(hash)) pages[slug] = hash
+      }
+    }
     const files = await filesFrom(ctx.dist)
+    for (const slug of retired) {
+      check(p.confirmed === true && Object.hasOwn(pages,slug) && !files.has('posts/'+slug+'/index.html'),
+        '只能撤下本站在同一服务器目录上传过、且本次不再发布的文章。请重新核对清单。')
+    }
+    retained = Object.keys(pages).filter(slug=>!files.has('posts/'+slug+'/index.html')).length - retired.length
     const folders = new Set(), uploads = []
     const nonce = randomUUID()
+    function upload(source,name) {
+      const tmp = './.astrodesk-' + nonce + '-' + count++
+      uploads.push('put "./' + source + '" "' + tmp + '"','chmod 0644 "' + tmp + '"','rename "' + tmp + '" "./' + name + '"')
+    }
     // Transfer images and styles first; replace the front page last.
     const rank = file => file === 'index.html' ? 2 : file.endsWith('.html') ? 1 : 0
     for (const name of [...files.keys()].sort((a,b)=>rank(a)-rank(b))) {
       check(/^[\p{L}\p{N} _./%+-]+$/u.test(name),'站点里有不适合 SFTP 的特殊文件名，请检查文章路径。')
       const parts = name.split('/')
       for (let i=1;i<parts.length;i++) folders.add(parts.slice(0,i).join('/'))
-      const tmp = './.astrodesk-' + nonce + '-' + count++
-      uploads.push('put "./' + name + '" "' + tmp + '"','chmod 0644 "' + tmp + '"','rename "' + tmp + '" "./' + name + '"')
+      const page = /^posts\/([^/]+)\/index\.html$/.exec(name)
+      if (page && validSlug(page[1])) pages[page[1]] = htmlDigest(await readFile(files.get(name).path))
+      if (name === 'index.html') for (const slug of retired) upload(stub,'posts/'+slug+'/index.html')
+      upload(name,name)
     }
     for (const folder of folders) commands.push('-mkdir "./' + folder + '"')
     commands.push(...uploads)
   }
   commands.push('bye','')
-  const run = extra => (ctx.runSFTP || runSFTP)([...args,...extra,user + '@' + host],commands.join('\n'),push ? ctx.dist : ctx.root,ctx.startSFTP)
+  const run = async extra => {
+    const transfer = (batch,cwd) => (ctx.runSFTP || runSFTP)([...args,...extra,user + '@' + host],batch,cwd,ctx.startSFTP)
+    if (!push || !retired.length) return transfer(commands.join('\n'),push ? ctx.dist : ctx.root)
+    await verifyRetiredPages(dir,retired,pages,transfer,ctx.dist)
+    const path = join(ctx.dist,stub)
+    await writeFile(path,offlinePage,{flag:'wx',mode:0o600})
+    try { await transfer(commands.join('\n'),ctx.dist) }
+    finally { await unlink(path).catch(()=>{}) }
+    for (const slug of retired) delete pages[slug]
+  }
   const fingerprint = clean(p.fingerprint)
   if (fingerprint) await pinnedHost(host,port,fingerprint,ctx.hostKeys || hostKeys,run)
   else await run([])
-  return {message:push ? '已通过 SFTP 上传 ' + count + ' 个文件。旧文件仍可能通过原网址访问。' :
-    '已通过密钥验证 SFTP 连接' + (dir ? '和目标目录' : '') + '。尚未测试写入权限。'}
+  if (!push) return {message:'已通过密钥验证 SFTP 连接' + (dir ? '和目标目录' : '') + '。尚未测试写入权限。'}
+  return {sftpState:{target,siteId:ctx.siteId,pages},message:'已通过 SFTP 上传 ' + count + ' 个文件。' +
+    (retired.length ? '已将 ' + retired.length + ' 篇文章替换为下线页。' : '') +
+    (retained ? '另有 ' + retained + ' 篇旧文章未撤下。' : '') +
+    '未清除旧图片等文件，原网址仍可能访问。'}
 }
 
 export async function remote(action,payload,ctx) {
