@@ -1,0 +1,111 @@
+import fs from 'node:fs'
+import {join,dirname,basename} from 'node:path'
+import {seed,id,atomic,json,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid} from './data.mjs'
+const wid=v=> /^(main|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(v)
+const safeDir=f=>fs.existsSync(f)&&fs.lstatSync(f).isDirectory()
+const safeFile=f=>fs.existsSync(f)&&fs.lstatSync(f).isFile()
+export function spaces(action,p,{root,app,legacy}){
+ const base=dirname(root),current=basename(root)
+ if(!wid(current)||!safeDir(base))throw Error('请从星笺的站点切换器打开资料库。')
+ if(action==='workspaceList'){
+  const items=[]
+  for(const key of fs.readdirSync(base)){
+   const src=join(base,key)
+   if(!wid(key)||!safeDir(src)||!safeFile(join(src,'studio.json')))continue;
+   try{
+    const d=json(join(src,'studio.json'))
+    items.push({id:key,title:d.site.title,url:d.site.url,posts:d.posts.filter(o=>!['trash','sample'].includes(o.status)).length,theme:d.site.theme})
+   }catch{}
+  }
+  return {current,items:items.sort((a,b)=>Number(b.id===current)-Number(a.id===current)||a.title.localeCompare(b.title,'zh-CN')),legacy:!!(legacy&&safeDir(legacy)&&safeFile(join(legacy,'studio.json')))}
+ }
+ if(action!=='workspaceCreate'&&action!=='workspaceImport')throw Error('此站点操作不可用。')
+ const key=id(),dest=join(base,key),state=seed()
+ let from=join(app,'ui/art'),files=['scene1.webp','scene2.webp','scene3.webp']
+ if(action==='workspaceImport'){
+  if(!p.confirmed||!legacy||!safeDir(legacy)||!safeFile(join(legacy,'studio.json'))||!safeDir(join(legacy,'media')))throw Error('未找到可导入的星笺 1 资料库。')
+  const prev=json(join(legacy,'studio.json'))
+  if(prev.version!==1||!Array.isArray(prev.posts))throw Error('无法识别旧版博客格式。')
+  state.site=siteInfo(prev.site)
+  state.posts=prev.posts.map(postInfo)
+  checkPosts(state.posts)
+  from=join(legacy,'media');files=fs.readdirSync(from).filter(f=>mediaRE.test('/media/'+f)&&safeFile(join(from,f)))
+  for(const f of mediaList(state))if(!files.includes(f))throw Error('旧版图片不完整，请先在旧版检查素材。')
+ }else{
+  if(!String(p.title||'').trim())throw Error('请填写站点名称。')
+  state.site=siteInfo({title:p.title,author:p.author||'作者',theme:p.theme})
+  if(!p.sample)state.posts=[]
+ }
+ fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(join(dest,'media'))
+ for(const f of files)fs.copyFileSync(join(from,f),join(dest,'media',f),fs.constants.COPYFILE_EXCL)
+ atomic(join(dest,'studio.json'),JSON.stringify(state))
+ return {id:key,title:state.site.title,count:state.posts.length}
+}
+export function favorite(action,p,root){
+ const f=join(root,'favorites.json')
+ let ids=safeFile(f)?json(f):[]
+ if(action==='favoriteSet'){
+  if(typeof p.id!=='string'||!/^[a-z0-9_.-]{1,150}$/i.test(p.id))throw Error('主题标识无效。')
+  ids=ids.filter(x=>x!==p.id)
+  if(p.on)ids.unshift(p.id)
+  atomic(f,JSON.stringify(ids))
+ }
+ return ids
+}
+export async function palette(p,root){
+ const name=String(p.cover||'')
+ if(!/^\/catalog\/[a-f0-9-]+\.webp$/.test(name)||!safeDir(join(root,'catalog')))throw Error('请先在线获取主题缩略图。')
+ const file=join(root,name)
+ if(!safeFile(file))throw Error('未找到主题封面。')
+ const sharp=(await import('sharp')).default
+ const raw=await sharp(file,{limitInputPixels:16000000}).removeAlpha().toColourspace('srgb').resize(88,66,{fit:'fill'}).raw().toBuffer()
+ const buckets=new Map()
+ for(let i=0;i<raw.length;i+=3){
+  const rgb=[raw[i],raw[i+1],raw[i+2]]
+  const key=rgb.map(x=>x>>5).join(''),b=buckets.get(key)||[0,0,0,0]
+  for(let j=0;j<3;j++)b[j]+=rgb[j]
+  b[3]++
+  buckets.set(key,b)
+ }
+ const colors=[...buckets.values()].map(([r,g,b,n])=>{
+   const c=[r,g,b].map(x=>Math.round(x/n)),dif=Math.max(...c)-Math.min(...c)
+   return {c,w:Math.log(n+1)*(dif+9)}
+ }).sort((a,b)=>b.w-a.w)
+ let picked=[]
+ for(const {c} of colors)if(picked.length<5&&!picked.some(d=>Math.hypot(...d.map((v,k)=>v-c[k]))<48))picked.push(c)
+ return picked.map(c=>'#'+c.map(x=>x.toString(16).padStart(2,'0')).join(''))
+}
+function cleanText(s){return String(s||'').replace(/<[^>]+>/g,' ').replace(/&nbsp;|\s+/g,' ').trim()}
+export function inspect(db,root){
+ const ready=db.posts.filter(p=>p.status==='ready')
+ const notes=[],slugs=new Set(ready.map(p=>p.slug)),titles=new Set()
+ const add=(level,issue,detail,o)=>notes.push({level,issue,detail,id:o?.id||'',title:o?.title||''})
+ if(!ready.length)add('block','没有可发布文章','先把一篇文章设为可发布。')
+ if(!db.site.url)add('hint','还没设置正式网址','首次部署后填写网址并重新发布，才能生成完整的订阅与站点地图。')
+ if(db.site.email)add('notice','邮箱将公开','请确认「关于我」里的联系邮箱适合公开展示。')
+ if(db.site.avatar&&!safeFile(join(root,db.site.avatar)))add('block','头像文件不存在','请重新选择头像。')
+ let links=0
+ for(const o of ready){
+  if(!o.title||(!cleanText(o.html)&&!/<img /.test(o.html)))add('block','标题或正文为空','请检查这篇文章。',o)
+  const key=o.title.trim().toLowerCase()
+  if(titles.has(key))add('hint','存在同名文章','建议用不同标题帮助读者区分。',o)
+  titles.add(key)
+  if(!o.summary)add('hint','没有摘要','留空会自动摘取正文，也可以连接 AI 服务生成摘要。',o)
+  if(!o.category||!o.tags?.length)add('hint','分类或标签为空','补上更方便归档和搜索。',o)
+  if(o.cover&&!o.coverAlt)add('hint','封面没有图片说明','可以补一条描述，让使用读屏软件的访客也能了解封面。',o)
+  if(!o.cover&&['lens','blog'].includes(db.site.theme))add('hint','图集缺少封面','选一张封面可以改善首页排版。',o)
+  if([...(o.html||'').matchAll(/<img\b[^>]*>/g)].some(m=>!/\balt="[^"]+"/.test(m[0])))add('hint','正文有未描述的图片','在正文中选中图片后填写说明。',o)
+  for(const file of mediaList({site:{},posts:[o]}))if(!safeFile(join(root,'media',file)))add('block','图片丢失','请重新插入缺少的图片。',o)
+  if(/\b(?:TODO|TBD|FIXME)\b|待补充|待核实|此处插入|这里填写/.test(cleanText(o.html)))add('hint','可能还有编写标记','请检查文中是否留有待补充或待核实的文字。',o)
+  for(const a of o.html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)){
+   links++;try{
+    const u=new URL(a[1])
+    if(u.protocol==='mailto:')continue
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw Error()
+    if(u.origin===db.site.url&&/^\/posts\//.test(u.pathname)&&!slugs.has(u.pathname.split('/')[2]))add('hint','站内文章链接可能失效',u.pathname+' 不在本次发布清单。',o)
+    if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
+   }catch{add('hint','有链接格式异常','请在编辑器内检查链接。',o)}
+  }
+ }
+ return {count:ready.length,assets:mediaList({site:db.site,posts:ready}).length,links,notes,blocked:notes.some(n=>n.level==='block')}
+}

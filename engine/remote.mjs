@@ -1,0 +1,533 @@
+// AstroDesk publishing adapters. Each action is independent. Never forward raw
+// HTTP bodies, external command output or credentials to the web view.
+import { createHash, randomUUID } from 'node:crypto'
+import { spawn, execFile } from 'node:child_process'
+import { readdir, readFile, lstat, mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises'
+import { join, extname, isAbsolute } from 'node:path'
+import { domainToASCII } from 'node:url'
+import { isIP } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const MiB = 1024 * 1024
+const clean = v => typeof v === 'string' ? v.trim() : ''
+function check(ok, message) { if (!ok) throw new Error(message) }
+const validLabel = value => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(value)
+const validDomain = value => value.length <= 253 && value.includes('.') && value.split('.').every(validLabel) && !isIP(value)
+const cfID = id => /^[0-9a-f]{32}$/i.test(id)
+const isSHA = id => /^[a-f0-9]{40}$/.test(id)
+const sourceRoot = new Set(['package.json', 'package-lock.json', 'astro.config.mjs', 'tsconfig.json', 'README.md'])
+const hidden = name => name.startsWith('.') || name === 'node_modules' || name === 'dist'
+const isSource = path => sourceRoot.has(path) ||
+  (/^(src|public)\//.test(path) && !path.split('/').some(hidden) && !/\.(pem|p12|pfx|key|crt|cer|env|db|sqlite|log|bak)$/i.test(path))
+const safePath = path => path.split('/').every(part => part && part !== '.' && part !== '..') && !/[\x00-\x1f\x7f\\]/.test(path)
+async function filesFrom(dir, source = false) {
+  check(dir && isAbsolute(dir) && dir !== '/' && (await lstat(dir)).isDirectory(), '本地目录无效，请重新生成站点。')
+  const files = new Map()
+  async function visit(prefix) {
+    const entries = await readdir(join(dir, prefix), {withFileTypes:true})
+    for (const entry of entries.sort((a,b) => a.name.localeCompare(b.name))) {
+      const name = prefix + entry.name
+      if (hidden(entry.name)) continue
+      if (source && !prefix && !sourceRoot.has(name) && name !== 'src' && name !== 'public') continue
+      check(safePath(name) && (entry.isFile() || entry.isDirectory()), '发现链接、特殊文件或不支持的路径，请重新生成站点。')
+      if (entry.isDirectory()) { await visit(name + '/'); continue }
+      check(!source || isSource(name), '发现不应发布的源码文件，请重新生成站点。')
+      const path = join(dir, name)
+      const {size} = await lstat(path)
+      check(size <= 25*MiB, '存在超过 25 MiB 的文件，请压缩后再发布。')
+      files.set(name, {path, size})
+    }
+  }
+  await visit('')
+  check(source ? files.has('package.json') && files.has('src/data.json') : files.has('index.html'), '未找到完整站点，请先重新构建。')
+  return files
+}
+
+function apiClient(ctx, github = false) {
+  const secret = clean(ctx.secret)
+  check(secret && !/[^\x21-\x7e]/.test(secret), '请先填写有效的访问令牌。')
+  const base = github ? 'https://api.github.com' : 'https://api.cloudflare.com/client/v4'
+  const service = github ? 'GitHub' : 'Cloudflare'
+  const fetch = ctx.fetch || globalThis.fetch
+  return async function request(path, method='GET', value, auth=secret) {
+    const headers = {
+      'User-Agent':'AstroDesk-Mac/1.0', Authorization:'Bearer ' + auth,
+      Accept: github ? 'application/vnd.github+json' : 'application/json'
+    }
+    let body
+    if (value instanceof FormData) body = value
+    else if (value !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      body = JSON.stringify(value)
+    }
+    let res, data
+    try {
+      res = await fetch(base + path, {method, headers, body, redirect:'error', signal: AbortSignal.timeout(90000)})
+      data = await res.json()
+    } catch {
+      throw new Error(service + ' 连接中断或返回异常，请检查网络。' + (method === 'GET' ? '' : '重试前请先检查远端是否已完成。'))
+    }
+    if (!res.ok || (!github && data?.success !== true)) {
+      const advice = {
+        400:'请核对名称、参数和当前项目设置。',
+        401:'请确认令牌有效。',
+        403:'请核对令牌权限、资源范围或调用额度。',
+        404:'目标不存在或令牌无权访问，请核对账号与名称。',
+        409:'目标状态已更改，请检查远端后再试。',
+        413:'上传内容过大，请压缩图片后再试。',
+        422:'名称已占用、目标分支受保护或配置有误，请检查后再试。',
+        429:'已达到请求上限，请稍后再试。'
+      }
+      const code = data?.errors?.[0]?.code
+      const error = new Error(service + ' 请求失败（' + res.status + (Number.isInteger(code) ? ' / ' + code : '') + '）。' +
+        (advice[res.status] || '请稍后重试，并先检查当前远端状态。'))
+      error.status = res.status
+      error.emptyRepo = github && res.status === 409 && /^(?:git )?repository is empty\.?$/i.test(clean(data?.message))
+      throw error
+    }
+    return github ? data : data.result
+  }
+}
+
+// GitHub uses a managed-file manifest. Refuse incoming changes to managed
+// files. Keep every unrelated file and always advance refs without force.
+const marker = '.astrodesk.json'
+const manifestText = files => JSON.stringify({format:'AstroDesk/1', files}) + '\n'
+function blobID(buffer) {
+  return createHash('sha1').update('blob ' + buffer.length + '\0').update(buffer).digest('hex')
+}
+const validRepo = name => /^[\w.-]{1,100}$/.test(name) && name !== '.' && name !== '..' && !name.endsWith('.git')
+async function githubList(api, login) {
+  // Query only metadata for the most recently updated repositories. Do not
+  // pass through clone URLs, descriptions, other user details or API fields.
+  const rows = await api('/user/repos?sort=updated&direction=desc&per_page=100')
+  check(Array.isArray(rows),'无法读取 GitHub 仓库列表，请核对令牌。')
+  const repos = []
+  for (const row of rows.slice(0,100)) {
+    const owner = clean(row?.owner?.login), repo = clean(row?.name)
+    if (!validLabel(owner) || !validRepo(repo) || row.archived || row.disabled) continue
+    if (owner.toLowerCase() !== login.toLowerCase() && row.permissions?.push !== true) continue
+    repos.push({owner,repo,branch:clean(row.default_branch) || 'main',private:row.private === true})
+  }
+  const message = repos.length ?
+    '已连接 GitHub 账号 ' + login + '。找到 ' + repos.length + ' 个候选仓库，请选空仓库或由星笺管理的仓库。' :
+    '已连接 GitHub 账号 ' + login + '。暂无候选仓库，请新建私有仓库或检查令牌的仓库范围。'
+  return {login,repos,message}
+}
+async function githubSnapshot(api,base,branch,info) {
+  let branches
+  try { branches = await api(base + '/branches?per_page=1') }
+  catch(error) {
+    if (!error.emptyRepo) throw error
+    branches = []
+  }
+  check(Array.isArray(branches), '无法确认仓库是否为空。')
+  if (!branches.length) {
+    const defaultBranch = clean(info.default_branch) || 'main'
+    check(branch === defaultBranch && (info.size == null || info.size === 0), '空仓库首次同步请使用默认分支 ' + defaultBranch + '，并检查仓库为空。')
+    // GitHub cannot create refs directly in an empty repo. PUT the marker
+    // once and use that first commit as the parent to avoid ref propagation lag.
+    const initial = Buffer.from(manifestText({}))
+    const {commit,content} = await api(base + '/contents/' + marker, 'PUT',
+      {message:'Initialize AstroDesk',content:initial.toString('base64')})
+    check(!commit?.parents?.length, '仓库在同步期间已有其他提交。为保护已有内容，未上传站点，请先核对仓库。')
+    if (Array.isArray(commit?.parents) && isSHA(commit.sha) && isSHA(commit.tree?.sha) &&
+        content?.path === marker && content.sha === blobID(initial)) {
+      return {head:commit.sha,baseTree:commit.tree.sha,previous:new Map(),managed:{files:{}}}
+    }
+  }
+  // Some installations do not return full commit metadata. Retry reads only
+  // for a brand-new ref that is not visible yet. Never retry a write here.
+  const read = async path => {
+    for (let attempt=0;;attempt++) {
+      try { return await api(base + path) } catch(error) {
+        if (branches.length || attempt >= 3 || !(error.status === 404 || error.emptyRepo)) throw error
+        await delay(250 * 2**attempt)
+      }
+    }
+  }
+  const head = (await read('/git/ref/heads/' + branch))?.object?.sha
+  check(isSHA(head), '无法确认当前分支版本。')
+  const baseTree = (await read('/git/commits/' + head))?.tree?.sha
+  check(isSHA(baseTree), '无法确认仓库目录版本。')
+  const listing = await read('/git/trees/' + baseTree + '?recursive=1')
+  check(!listing.truncated && Array.isArray(listing.tree), '仓库过大，无法安全比对。请使用独立的小型博客仓库。')
+  const previous = new Map(listing.tree.map(item => [item.path,item]))
+  const mark = previous.get(marker)
+  check(mark?.mode === '100644' && isSHA(mark.sha) && mark.size < 4*MiB,
+    '该分支已有其他内容或没有星笺标记。为保护原文件，请新建一个空仓库。')
+  const raw = await read('/git/blobs/' + mark.sha)
+  let managed
+  try { managed = JSON.parse(Buffer.from(raw.content,'base64').toString()) } catch {}
+  check(managed?.format === 'AstroDesk/1' && managed.files && typeof managed.files === 'object' && !Array.isArray(managed.files),
+    '仓库标记与星笺不匹配，已停止同步。')
+  check(Object.keys(managed.files).length || previous.size === 1,
+    '初始化标记以外已出现其他文件。请先核对仓库，星笺已停止同步。')
+  return {head,baseTree,previous,managed}
+}
+async function github(action, p, ctx) {
+  const api = apiClient(ctx, true)
+  const login = clean((await api('/user')).login)
+  check(validLabel(login), '请检查 GitHub 账号或令牌。')
+  if (action === 'ghList') return githubList(api,login)
+  const owner = clean(p.owner) || login
+  const repo = clean(p.repo)
+  check(validLabel(owner), '请检查 GitHub 用户名或组织名。')
+  if (action === 'ghTest' && !repo) return {message:'已连接 GitHub，登录为 ' + login + '。',owner:login,login}
+  check(validRepo(repo), '请只填仓库名称，例如 my-blog，不含网址和 .git。')
+  const full = owner + '/' + repo
+  const url = 'https://github.com/' + full
+  if (action === 'ghCreate') {
+    check(owner.toLowerCase() === login.toLowerCase(), '仅可在当前登录的个人账号下新建私有仓库。')
+    const result = await api('/user/repos', 'POST', {name:repo, private:true, auto_init:false})
+    check(result.private && result.full_name?.toLowerCase() === full.toLowerCase(), '仓库返回信息不符，请先在 GitHub 查看实际状态。')
+    return {message:'已创建空的私有仓库 ' + full + '，尚未推送源码。',url,owner:login,branch:result.default_branch || 'main'}
+  }
+  const base = '/repos/' + full
+  const info = await api(base)
+  check(info.full_name?.toLowerCase() === full.toLowerCase(), '目标仓库与填写信息不符。')
+  const branch = clean(p.branch) || info.default_branch || 'main'
+  const vis = info.private ? '私有' : '公开'
+  if (action === 'ghTest') {
+    return {owner,login,branch:info.default_branch,private:!!info.private,url,
+      message:'已连接 ' + full + '（' + vis + '），默认分支 ' + info.default_branch + '。' +
+        (info.permissions?.push === false ? '当前账号没有推送权限。' : '同步时会复核分支和星笺标记。')}
+  }
+  check(/^[a-zA-Z0-9_][a-zA-Z0-9_.\/-]{0,159}$/.test(branch) && !branch.includes('..') &&
+    !branch.split('/').some(s=>!s || s.startsWith('.') || s.endsWith('.') || s.endsWith('.lock')), '请检查分支名称。')
+  check(!info.archived && !info.disabled && info.permissions?.push !== false, '仓库已只读或缺少写入权限，请核对仓库状态和令牌范围。')
+  check(!info.hash_algorithm || info.hash_algorithm === 'sha1','暂不支持预览版 SHA-256 仓库，请使用 GitHub 默认格式的新仓库。')
+  const files = await filesFrom(ctx.site, true)
+  const {head,baseTree,previous,managed} = await githubSnapshot(api,base,branch,info)
+  const edits = []
+  for (const [name,id] of Object.entries(managed.files)) {
+    check(isSource(name) && safePath(name) && isSHA(id) && previous.get(name)?.sha === id && previous.get(name)?.mode === '100644',
+      '星笺管理的文件在 GitHub 上被修改过。为保护远端修改，已停止同步。')
+    if (!files.has(name)) edits.push({path:name,mode:'100644',type:'blob',sha:null})
+  }
+  const next = Object.create(null)
+  for (const [name,file] of files) {
+    check(!previous.has(name) || Object.hasOwn(managed.files,name), '仓库有同名的非星笺文件，已停止同步。')
+    const parts = name.split('/')
+    while (parts.length>1) {
+      parts.pop()
+      const ancestor = previous.get(parts.join('/'))
+      check(!ancestor || ancestor.type === 'tree', '远端目录与本地站点冲突，已停止同步。')
+    }
+    next[name] = blobID(await readFile(file.path))
+  }
+  for (const [name,file] of files) {
+    if (next[name] === managed.files[name]) continue
+    const content = (await readFile(file.path)).toString('base64')
+    const {sha} = await api(base + '/git/blobs','POST',{encoding:'base64',content})
+    check(sha === next[name], '上传期间有文件变化，已停止提交。')
+    edits.push({path:name,mode:'100644',type:'blob',sha})
+  }
+  if (!edits.length) return {message:'GitHub 已是最新版本。',url,sha:head}
+  edits.push({path:marker,mode:'100644',type:'blob',content:manifestText(next)})
+  const tree = (await api(base + '/git/trees','POST',{tree:edits,base_tree:baseTree})).sha
+  check(isSHA(tree),'GitHub 未确认站点目录版本。')
+  const {sha} = await api(base + '/git/commits','POST',{message:'Sync AstroDesk journal',tree,parents:[head]})
+  check(isSHA(sha),'GitHub 未确认提交版本。')
+  const result = await api(base + '/git/refs/heads/' + branch, 'PATCH', {sha,force:false})
+  check(result?.object?.sha === sha,'GitHub 未确认分支更新，请检查仓库。')
+  return {message:'已同步到' + vis + '仓库 ' + full + ' · ' + branch + '，版本 ' + sha.slice(0,7) + '。',url:url + '/commit/' + sha,sha}
+}
+
+// Cloudflare Pages direct upload follows the asset protocol used by Wrangler.
+// Reference: workers-sdk/packages/wrangler/src/pages/upload.ts
+const contentType = {
+  html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',
+  mjs:'text/javascript; charset=utf-8',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',
+  gif:'image/gif',webp:'image/webp',avif:'image/avif',svg:'image/svg+xml',ico:'image/x-icon',
+  xml:'application/xml; charset=utf-8',txt:'text/plain; charset=utf-8',json:'application/json',
+  woff:'font/woff',woff2:'font/woff2',ttf:'font/ttf',otf:'font/otf',pdf:'application/pdf',
+  mp4:'video/mp4',webm:'video/webm',mp3:'audio/mpeg',webmanifest:'application/manifest+json'
+}
+async function deploy(api, base, project, ctx) {
+  check(!project.source?.type, '这个项目已连接 Git。请通过其仓库发布，或单独创建直接上传项目。')
+  const files = await filesFrom(ctx.dist)
+  check(files.size <= 20000,'静态文件超过 20,000 个，请精简后再试。')
+  const {createBLAKE3} = await import('hash-wasm')
+  const hasher = await createBLAKE3()
+  const assetKey = (data,ext) => hasher.init().update(data).update(ext).digest('hex').slice(0,32)
+  const manifest = Object.create(null), assets = new Map()
+  for (const [name,file] of files) {
+    check(!/^(_worker\.js|_redirects|_headers|_routes\.json|functions)(\/|$)/i.test(name),
+      '发现服务端脚本或特殊路由文件。仅支持纯静态站点。')
+    const ext = extname(name).slice(1)
+    const key = assetKey(await readFile(file.path,'base64'),ext)
+    assets.set(key,{...file,ext})
+    manifest['/' + name] = key
+  }
+  const {jwt} = await api(base + '/upload-token')
+  check(typeof jwt === 'string' && jwt && !/\s/.test(jwt), 'Cloudflare 未签发有效的临时上传令牌。')
+  const hashes = [...assets.keys()]
+  const missing = await api('/pages/assets/check-missing','POST',{hashes},jwt)
+  check(Array.isArray(missing) && missing.every(k=>assets.has(k)), 'Cloudflare 返回的文件清单异常，已停止上传。')
+  let batch = [], size = 0
+  async function flush() {
+    if (batch.length) await api('/pages/assets/upload','POST',batch,jwt)
+    batch = []
+    size = 0
+  }
+  for (const key of new Set(missing)) {
+    const file = assets.get(key)
+    if (size+file.size > 8*MiB || batch.length >= 100) await flush()
+    const value = await readFile(file.path,'base64')
+    check(assetKey(value,file.ext) === key, '本地站点有变化，请重新构建。')
+    const mime = Object.hasOwn(contentType,file.ext.toLowerCase()) ? contentType[file.ext.toLowerCase()] : 'application/octet-stream'
+    batch.push({key,value,base64:true,metadata:{contentType:mime}})
+    size += file.size
+  }
+  await flush()
+  // Upsert only refreshes the cache. A failure need not block publication.
+  await api('/pages/assets/upsert-hashes','POST',{hashes},jwt).catch(()=>{})
+  const form = new FormData()
+  form.append('manifest',JSON.stringify(manifest))
+  if (project.production_branch) form.append('branch',project.production_branch)
+  let release = await api(base + '/deployments','POST',form)
+  check(/^[a-z0-9-]{1,128}$/i.test(release?.id), '部署响应未确认，请先在 Pages 查看发布状态。')
+  const id = release.id
+  const complete = r => r.latest_stage?.name === 'deploy' && r.latest_stage?.status === 'success'
+  const failed = r => r.is_skipped || ['failure','canceled','cancelled','failed'].includes(r.latest_stage?.status)
+  for (let attempt=0; attempt<4 && !complete(release) && !failed(release); attempt++) {
+    await delay(1200)
+    try { release = await api(base + '/deployments/' + id) } catch { break }
+  }
+  check(!failed(release),'Cloudflare 已接收文件，但部署失败或被跳过。请在 Pages 查看日志。')
+  const url = 'https://' + project.subdomain
+  const pending = !complete(release) || release.environment !== 'production'
+  return {url,pending,id,message:pending ? '已提交部署，正式站点尚未确认上线。请稍后在 Pages 查看进度。' :
+    'Pages 已确认正式部署完成，共 ' + files.size + ' 个静态文件。'}
+}
+function siteDomain(value) {
+  const raw = clean(value).toLowerCase().replace(/\.$/,'')
+  check(!/[\s:/?@%#\\]/.test(raw), '请只填写域名，例如 blog.example.com，不要包含 https://、端口或路径。')
+  const name = domainToASCII(raw)
+  check(validDomain(name) && !name.endsWith('.pages.dev') && name !== 'pages.dev', '请填写自己拥有的有效域名。')
+  return name
+}
+async function accountID(api, field, allowDiscovery) {
+  let id = clean(field)
+  if (!id && allowDiscovery) {
+    let accounts
+    try { accounts = await api('/accounts?per_page=2') }
+    catch { throw new Error('令牌无法自动读取账户，请从 Cloudflare 控制台复制 Account ID 后再测试。') }
+    check(Array.isArray(accounts) && accounts.length === 1,
+      '未找到唯一的可用账户，请从 Cloudflare 控制台复制目标账户的 Account ID。')
+    id = clean(accounts[0].id)
+  }
+  check(cfID(id),'请填写 32 位 Cloudflare 账户 ID（Account ID）。')
+  return id
+}
+async function projectList(api,list) {
+  const projects = []
+  for (let page=1; page<=50; page++) {
+    const rows = await api(list + '?per_page=10&page=' + page)
+    check(Array.isArray(rows),'未能取得 Pages 项目列表。')
+    projects.push(...rows)
+    if (rows.length < 10) break
+  }
+  return projects
+}
+async function zoneForDomain(api,id,domain) {
+  // Only query exact suffixes of this domain; use the most specific visible
+  // zone in the selected account. The caller then verifies the actual ID.
+  const parts = domain.split('.')
+  for (let i=0;i<Math.min(parts.length-1,8);i++) {
+    const name = parts.slice(i).join('.')
+    const rows = await api('/zones?account.id=' + id + '&name=' + name + '&per_page=5')
+    check(Array.isArray(rows) && rows.length < 2, '无法确认唯一的区域，请填写区域 ID。')
+    if (rows[0]?.account?.id === id && rows[0].name === name) return clean(rows[0].id)
+  }
+  return ''
+}
+async function cloudflare(action,p,ctx) {
+  const api = apiClient(ctx)
+  const id = await accountID(api,p.accountId,['cfTest','cfCheck'].includes(action))
+  const list = '/accounts/' + id + '/pages/projects'
+  if (action === 'cfTest') {
+    const projects = (await projectList(api,list)).map(r=>({name:r.name,domain:r.subdomain,branch:r.production_branch,direct:!r.source?.type}))
+    return {accountId:id,projects,message:'已连接 Cloudflare，读取到 ' + projects.length + ' 个 Pages 项目。'}
+  }
+  let project = clean(p.project)
+  if (action === 'cfCheck' && !project) {
+    const requested = siteDomain(p.domain)
+    const matches = (await projectList(api,list)).filter(r=>Array.isArray(r.domains) && r.domains.includes(requested))
+    check(matches.length === 1, '未能从域名确定唯一的 Pages 项目，请选择项目并确认已绑定域名。')
+    project = clean(matches[0].name)
+  }
+  check(validLabel(project) && project === project.toLowerCase(),'Pages 项目名请使用小写字母、数字和中间的短横线，最多 63 字符。')
+  const base = list + '/' + project
+  const info = action === 'cfCreate' ?
+    await api(list,'POST',{name:project,production_branch:'main',deployment_configs:{production:{},preview:{}}}) : await api(base)
+  const target = clean(info?.subdomain).toLowerCase()
+  check(info?.name === project && /^[a-z0-9-]+\.pages\.dev$/.test(target), '请在 Cloudflare 检查 Pages 项目名和默认域名。')
+  if (action === 'cfCreate') return {message:'直接上传项目已创建。首次部署后即可访问 ' + target + '。',domain:target,project}
+  if (action === 'cfDeploy') return deploy(api,base,info,ctx)
+  const domain = siteDomain(p.domain)
+  let zoneId = clean(p.zoneId)
+  if (action === 'cfDomain') {
+    const added = await api(base + '/domains','POST',{name:domain})
+    check(added?.name === domain, '请在 Cloudflare 确认自定义域名状态。')
+    return {domain,target,zoneId:cfID(added.zone_tag) ? added.zone_tag : '',message:'已关联 ' + domain + '。还需添加指向 ' + target + ' 的 CNAME，并等待验证。'}
+  }
+  const current = await api(base + '/domains/' + domain).catch(error => {
+    if (error.status === 404) throw new Error('尚未找到此域名，请先绑定到当前 Pages 项目。')
+    throw error
+  })
+  check(current?.name === domain,'域名未匹配当前项目，请先完成 Pages 域名绑定。')
+  const statusText = new Map([['active','已激活'],['pending','待验证'],['initializing','正在初始化'],['deactivated','已停用'],['blocked','受限'],['error','验证异常']])
+  const status = statusText.get(current.status) || '状态未知'
+  let dns
+  try {
+    if (cfID(current.zone_tag)) {
+      check(!zoneId || zoneId === current.zone_tag, '区域 ID 与 Pages 绑定域名不匹配。')
+      zoneId = current.zone_tag
+    }
+    if (!zoneId) zoneId = await zoneForDomain(api,id,domain)
+    check(cfID(zoneId),'请填写这个域名在 Cloudflare 的 32 位区域 ID（Zone ID）。')
+    const zoneURL = '/zones/' + zoneId
+    const zone = await api(zoneURL)
+    check(zone?.account?.id === id && validDomain(clean(zone.name)) && (zone.name === domain || domain.endsWith('.' + zone.name)), '区域、账户与域名不匹配，请检查区域 ID。')
+    const recordsURL = zoneURL + '/dns_records'
+    const records = await api(recordsURL + '?name=' + encodeURIComponent(domain) + '&per_page=100')
+    check(Array.isArray(records) && records.length < 100 && records.every(r=>r.name === domain), '当前 DNS 记录过多或名称不匹配，请到 Cloudflare 核对。')
+    const matches = records.some(r=>r.type === 'CNAME' && clean(r.content).toLowerCase().replace(/\.$/,'') === target)
+    const conflict = records.some(r=>['A','AAAA','CNAME','NS','SVCB','HTTPS'].includes(r.type))
+    dns = matches ? 'CNAME 已指向 ' + target + '。' : conflict ? '存在同名的其他解析记录，未做修改。' : '尚未设置指向 ' + target + ' 的 CNAME。'
+    if (action === 'cfDNS' && !matches) {
+      check(!conflict, '该域名已有其他解析，星笺不会覆盖。请换用空闲子域名或到 Cloudflare 核对。')
+      check(zone.status === 'active' && ['active','pending','initializing'].includes(current.status), '域名或区域状态异常，请先在 Cloudflare 核对。')
+      const created = await api(recordsURL,'POST',{type:'CNAME',name:domain,content:target,ttl:1,proxied:true})
+      check(created?.name === domain && created.type === 'CNAME','创建请求已提交，请在 Cloudflare 检查记录。')
+      dns = '已新建代理 CNAME，指向 ' + target + '，请稍后检查域名状态。'
+    }
+  } catch(error) {
+    if (action !== 'cfCheck') throw error
+    dns = '未能核对 DNS。请检查区域 ID 和读取权限，或在域名服务商确认 CNAME 指向 ' + target + '。'
+  }
+  return {accountId:id,project,zoneId:cfID(zoneId) ? zoneId : '',domain,target,status:current.status,message:domain + ' 在 Pages 中' + status + '。' + dns,
+    ...(current.status === 'active' ? {url:'https://' + domain} : {})}
+}
+
+// Use local OpenSSH in noninteractive batch mode. No shell, dynamic command,
+// SSH config hooks, host key enrollment or removal of remote files.
+async function hostKeys(host,port) {
+  // A single user-selected host and port only. Obtaining its public key does
+  // not establish trust; the out-of-band fingerprint comparison below does.
+  const {stdout} = await promisify(execFile)('/usr/bin/ssh-keyscan',
+    ['-T','8','-p',String(port),'-t','ed25519,ecdsa,rsa',host],
+    {timeout:15000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}})
+  return stdout
+}
+async function pinnedHost(host,port,expected,probe,run) {
+  check(/^SHA256:[a-zA-Z0-9+/]{43}=?$/.test(expected), '请从主机服务商控制台复制完整的 SSH 主机指纹，格式为 SHA256:…，不要填写登录私钥。')
+  let keys
+  try { keys = await probe(host,port) }
+  catch { throw new Error('无法验证服务器公钥。请检查地址、端口和网络，尚未登录。') }
+  for (const line of keys.split('\n')) {
+    const [,type,encoded] = line.trim().split(/\s+/)
+    if (!/^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)$/.test(type) ||
+        !/^[a-zA-Z0-9+/]+={0,2}$/.test(encoded)) continue
+    const key = Buffer.from(encoded,'base64')
+    const digest = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=$/,'')
+    if (digest !== expected.replace(/=$/,'')) continue
+    const label = port === 22 ? host : '[' + host + ']:' + port
+    const algorithm = type === 'ssh-rsa' ? 'rsa-sha2-512,rsa-sha2-256' : type
+    const dir = await mkdtemp(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(),'astrodesk-host-'))
+    const path = join(dir,'known_hosts')
+    try {
+      await writeFile(path,label + ' ' + type + ' ' + encoded + '\n',{flag:'wx',mode:0o600})
+      return await run(['-oUserKnownHostsFile=' + path,'-oGlobalKnownHostsFile=/dev/null','-oHostKeyAlgorithms=' + algorithm])
+    } finally {
+      await unlink(path).catch(()=>{})
+      await rmdir(dir).catch(()=>{})
+    }
+  }
+  throw new Error('主机指纹不匹配，已停止连接。请向服务商核对服务器的 SSH 主机指纹和地址。')
+}
+function sftpError(err) {
+  return /REMOTE HOST IDENTIFICATION|host key.*changed/i.test(err) ?
+    '主机指纹已变化，请暂停连接并联系服务商确认服务器身份。' :
+    /host key verification failed|host key is known/i.test(err) ?
+    '首次连接请从服务商控制台复制 SSH 主机指纹（SHA256:…），粘贴到「主机指纹」后再测试。请通过可信渠道核实。' :
+    /permission denied|publickey/i.test(err) ? '没有权限，请检查 SSH 密钥、用户和目标目录权限。' :
+    /no such file|couldn.t canonicalize|not a directory/i.test(err) ? '找不到指定目录，请先在服务器创建站点专用目录。' :
+    'SFTP 连接或传输失败，请检查地址、端口、磁盘空间和服务器重命名支持。'
+}
+function runSFTP(args, commands, cwd, start=spawn) {
+  return new Promise((resolve,reject)=>{
+    const env = {PATH:'/usr/bin:/bin',HOME:homedir(),LC_ALL:'C',SSH_ASKPASS_REQUIRE:'never'}
+    if (process.env.SSH_AUTH_SOCK) env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK
+    const proc = start('/usr/bin/sftp',args,{env,cwd,stdio:['pipe','ignore','pipe'],timeout:300000})
+    let err = ''
+    proc.stderr.on('data',data=>{ err = (err + data).slice(-2048) })
+    proc.on('error',()=>reject(new Error('无法启动 macOS 自带的 SFTP。')))
+    proc.stdin.on('error',()=>{})
+    proc.on('close',code=>{
+      if (code === 0) return resolve()
+      const message = sftpError(err)
+      reject(new Error(message + (commands.includes('put ') ? '如已传输部分文件，请核对站点后重试。' : '')))
+    })
+    proc.stdin.end(commands)
+  })
+}
+async function sftp(action,p,ctx) {
+  const host = clean(p.host).toLowerCase(), user = clean(p.user), port = Number(p.port || 22)
+  const dir = clean(p.path).replace(/\/+$/,'')
+  check(host && host.length <= 253 && host.split('.').every(validLabel), '请填写服务器域名或 IPv4 地址，端口单独填写。')
+  check(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$/.test(user), '请检查服务器用户名。')
+  check(Number.isInteger(port) && port >= 1 && port <= 65535,'服务器端口应为 1 到 65535 的整数。')
+  const args = ['-b','-','-F','/dev/null','-S','/usr/bin/ssh','-P',String(port),
+    '-oBatchMode=yes','-oStrictHostKeyChecking=yes','-oUpdateHostKeys=no','-oForwardAgent=no','-oVerifyHostKeyDNS=no',
+    '-oClearAllForwardings=yes','-oPreferredAuthentications=publickey','-oConnectTimeout=12','-oServerAliveInterval=15','-oServerAliveCountMax=3']
+  const key = clean(p.keyPath).replace(/^~\//,homedir()+'/')
+  if (key) {
+    check(isAbsolute(key) && safePath(key.slice(1)) && !/[%$]/.test(key) && (await lstat(key).catch(()=>null))?.isFile(),'请选择已有的 SSH 私钥文件，或留空使用默认密钥。')
+    args.push('-oIdentitiesOnly=yes','-i',key)
+  }
+  const commands = []
+  if (dir || action === 'sshPush') {
+    check(dir && isAbsolute(dir) && safePath(dir.slice(1)) && /^\/[\p{L}\p{N} _./-]+$/u.test(dir) &&
+      !dir.split('/').some(part=>part.startsWith('.')), '目标必须是服务器中已存在的站点专用绝对目录，例如 /var/www/blog。')
+    commands.push('cd "' + dir + '"')
+  }
+  commands.push('pwd')
+  const push = action === 'sshPush'
+  let count = 0
+  if (push) {
+    const files = await filesFrom(ctx.dist)
+    const folders = new Set(), uploads = []
+    const nonce = randomUUID()
+    // Transfer images and styles first; replace the front page last.
+    const rank = file => file === 'index.html' ? 2 : file.endsWith('.html') ? 1 : 0
+    for (const name of [...files.keys()].sort((a,b)=>rank(a)-rank(b))) {
+      check(/^[\p{L}\p{N} _./%+-]+$/u.test(name),'站点里有不适合 SFTP 的特殊文件名，请检查文章路径。')
+      const parts = name.split('/')
+      for (let i=1;i<parts.length;i++) folders.add(parts.slice(0,i).join('/'))
+      const tmp = './.astrodesk-' + nonce + '-' + count++
+      uploads.push('put "./' + name + '" "' + tmp + '"','chmod 0644 "' + tmp + '"','rename "' + tmp + '" "./' + name + '"')
+    }
+    for (const folder of folders) commands.push('-mkdir "./' + folder + '"')
+    commands.push(...uploads)
+  }
+  commands.push('bye','')
+  const run = extra => (ctx.runSFTP || runSFTP)([...args,...extra,user + '@' + host],commands.join('\n'),push ? ctx.dist : ctx.root,ctx.startSFTP)
+  const fingerprint = clean(p.fingerprint)
+  if (fingerprint) await pinnedHost(host,port,fingerprint,ctx.hostKeys || hostKeys,run)
+  else await run([])
+  return {message:push ? '已通过 SFTP 上传 ' + count + ' 个文件。旧文件仍可能通过原网址访问。' :
+    '已通过密钥验证 SFTP 连接' + (dir ? '和目标目录' : '') + '。尚未测试写入权限。'}
+}
+
+export async function remote(action,payload,ctx) {
+  const p = payload || {}
+  if (['ghTest','ghList','ghCreate','ghPush'].includes(action)) return github(action,p,ctx)
+  if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck'].includes(action)) return cloudflare(action,p,ctx)
+  if (['sshTest','sshPush'].includes(action)) return sftp(action,p,ctx)
+  throw new Error('不支持的连接操作。')
+}
