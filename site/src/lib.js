@@ -1,5 +1,6 @@
 import { validContact, mailtoHref } from './contact.mjs';
 import { readingStats } from './reading.mjs';
+import { text, autoSummary } from './article-text.mjs';
 import data from './data.json';
 
 const raw = data.site;
@@ -34,13 +35,7 @@ function rootURL(input) {
 export const origin = rootURL(raw.url);
 export function abs(path) { return origin && path ? origin+path : undefined; }
 export function href(post) { return '/posts/'+encodeURIComponent(post.slug)+'/'; }
-export function text(html) {
-  // Inline marks can split a word in any language. Keep real word and block boundaries.
-  return String(html || '').replace(/<\/?(?:a|strong|b|em|i|s|u|del|code|mark|span)\b[^>]*>/gi,'')
-    .replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/ig,' ')
-    .replace(/&lt;/ig,'<').replace(/&gt;/ig,'>').replace(/&quot;/ig,'"')
-    .replace(/&#39;|&apos;/ig,"'").replace(/&amp;/ig,'&').replace(/\s+/g,' ').trim();
-}
+export { text };
 export function dateLabel(day) { return day?.slice(0,10).replaceAll('-', '.') || ''; }
 export function xml(s) {
   return String(s ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'')
@@ -56,7 +51,7 @@ const articles=splitArchive?data.parts.flatMap(name=>{
 }):data.posts;
 export const posts = articles.map(p => {
   const body = text(p.html);
-  const summary = p.summary?.trim() || (body.length > 96 ? [...body].slice(0,95).join('')+'…' : body);
+  const summary = p.summary?.trim() || autoSummary(body);
   return {...p, summary, body, coverAlt:typeof p.coverAlt==='string'?p.coverAlt:'', title:p.title || '未命名文章',
     tags: Array.isArray(p.tags) ? p.tags : [], date:p.date || '',
     minutes: readingStats(body).minutes};

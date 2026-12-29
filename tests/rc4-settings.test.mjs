@@ -10,7 +10,7 @@ function block(from,to){
 }
 const makeForm=new Function('page','onReply',`
  let db={rev:1,site:{title:'原站'},connections:{cf:{accountId:'account',project:'first',zoneId:'keep'}}}
- let settingDirty=false,connDirty=false,connTab='cf',moving=false,closing=false,preparing=false,confirmResolve=null
+ let composing=false,settingDirty=false,connDirty=false,connTab='cf',moving=false,closing=false,preparing=false,confirmResolve=null
  const fields={siteTitle:'甲乙',url:'blog.example.org',email:'',project:'first',token:'test-only'}
  const appearance={theme:'ink'},avatar='',ephemeral={},dialogs=[],calls=[]
  const controls={email:{validity:{valid:true}},showTags:{checked:true},showDate:{checked:true}}

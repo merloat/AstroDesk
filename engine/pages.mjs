@@ -8,9 +8,14 @@ export function pagesHost(value) {
 export function projectAddress(c,result={},projects=[],log=[]) {
   if (!c?.accountId || !c.project) return ''
   const saved=log.find(r=>r.action==='cfDeploy' && r.target===c.project && r.accountId===c.accountId && !r.pending && !r.failed)
+  const cached=projects.find(p=>p.name===c.project && p.accountId===c.accountId)
   if(result.pending || result.failed)result={}
-  return pagesHost(result.domain) || pagesHost(result.target) || pagesHost(result.url) ||
-    pagesHost(projects.find(p=>p.name===c.project && p.accountId===c.accountId)?.domain) || pagesHost(saved?.url)
+  const fresh=pagesHost(result.target) || pagesHost(result.domain) || pagesHost(result.url)
+  if(fresh)return fresh
+  const cacheTime=Date.parse(cached?.checkedAt)||0,recordTime=Date.parse(saved?.checkedAt||saved?.time)||0
+  if(saved?.archived&&cacheTime<=recordTime)return ''
+  const receipt=saved?.archived?'':pagesHost(saved?.url)
+  return cacheTime>recordTime?pagesHost(cached?.domain)||receipt:receipt||pagesHost(cached?.domain)
 }
 
 // Recent activity is capped. Keep the last published manifest and any

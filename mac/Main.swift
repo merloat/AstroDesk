@@ -330,11 +330,11 @@ private final class Engine: @unchecked Sendable {
             guard !testing, payload["confirmed"] as? Bool == true else { throw LocalError("未确认发送。") }
             secret = try token.isEmpty ? vault.value(service) : token
         }
-        if action.hasPrefix("gh") || action.hasPrefix("cf") {
+        if action.hasPrefix("gh") || (action.hasPrefix("cf") && action != "cfArchive") {
             let which = String(action.prefix(2))
             secret = try token.isEmpty ? vault.value(which) : token
         }
-        if testing && (action.hasPrefix("gh") || action.hasPrefix("cf") || action.hasPrefix("ssh")) {
+        if testing && (action.hasPrefix("gh") || (action.hasPrefix("cf") && action != "cfArchive") || action.hasPrefix("ssh") || action == "publishURLCheck") {
             throw LocalError("自测模式不连接远端。")
         }
         let old = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AstroDesk", isDirectory: true)

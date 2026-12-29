@@ -12,6 +12,7 @@ import {normalizeStoredLink,normalizeLink} from '../engine/link.mjs'
 import {trackPastedItems} from '../engine/paste.mjs'
 import {html} from '../engine/data.mjs'
 import {readingStats} from '../site/src/reading.mjs'
+import {text,autoSummary} from '../site/src/article-text.mjs'
 
 const app=join(import.meta.dirname,'..'),source=fs.readFileSync(join(app,'app-src.js'),'utf8')
 function block(a,b){
@@ -150,9 +151,8 @@ test('将导出的 Markdown 交给 Astro 重渲染，技术示例、中文粗体
 
 test('编辑器、网站在混排、英文、纯中文和表情序列上共用阅读计时',()=>{
  const lib=fs.readFileSync(join(app,'site/src/lib.js'),'utf8')
- const site=new Function('articles','readingStats',
-  lib.slice(lib.indexOf('export function text('),lib.indexOf('export function dateLabel')).replace('export ','')+
-  lib.slice(lib.indexOf('export const posts')).replace('export const posts =','return '))
+ const site=new Function('text','autoSummary','articles','readingStats',
+  lib.slice(lib.indexOf('export const posts')).replace('export const posts =','return ')).bind(null,text,autoSummary)
  const count=new Function('editor','html','readingStats',block('function countWords()','let previousCover')+'countWords()')
  for(const [text,minutes] of [['今天写 Astro '.repeat(200),2],['Cloudflare Pages '.repeat(200),1],['今天天气好'.repeat(200),3],['👩‍💻🇨🇳👍🏾'.repeat(134),2]]){
   let label

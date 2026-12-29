@@ -19,6 +19,8 @@ const cfID = id => /^[0-9a-f]{32}$/i.test(id)
 const isSHA = id => /^[a-f0-9]{40}$/.test(id)
 const sourceRoot = new Set(['package.json', 'package-lock.json', 'astro.config.mjs', 'tsconfig.json', 'README.md'])
 const hidden = name => name.startsWith('.') || name === 'node_modules' || name === 'dist'
+// In a static build, "dist" below the root is ordinary route content.
+const hiddenAsset=(name,index)=>hidden(name)&&(index===0||name!=='dist')
 const isSource = path => sourceRoot.has(path) ||
   (/^(src|public)\//.test(path) && !path.split('/').some(hidden) && !/\.(pem|p12|pfx|key|crt|cer|env|db|sqlite|log|bak)$/i.test(path))
 const safePath = path => path.split('/').every(part => part && part !== '.' && part !== '..') && !/[\x00-\x1f\x7f\\]/.test(path)
@@ -29,7 +31,7 @@ async function filesFrom(dir, source = false, channel='网站') {
     const entries = await readdir(join(dir, prefix), {withFileTypes:true})
     for (const entry of entries.sort((a,b) => a.name.localeCompare(b.name))) {
       const name = prefix + entry.name
-      if (hidden(entry.name)) continue
+      if (source?hidden(entry.name):hiddenAsset(entry.name,prefix?1:0)) continue
       if (source && !prefix && !sourceRoot.has(name) && name !== 'src' && name !== 'public') continue
       check(safePath(name) && (entry.isFile() || entry.isDirectory()), '发现链接、特殊文件或不支持的路径，请重新生成站点。')
       if (entry.isDirectory()) { await visit(name + '/'); continue }
@@ -44,6 +46,23 @@ async function filesFrom(dir, source = false, channel='网站') {
   await visit('')
   check(source ? files.has('package.json') && files.has('src/data.json') : files.has('index.html'), '未找到完整站点，请先重新构建。')
   return files
+}
+// Compare the final transport manifest, not just the build directory, with
+// the reviewed library snapshot. No credentials or UI-supplied paths here.
+function checkArticles(ctx,files,manifest,prefix=''){
+  if(!ctx.expectedArticles)return
+  const expected=new Set()
+  for(const {slug,title} of ctx.expectedArticles){
+    check(validSlug(slug)&&!expected.has(slug),'文章网址重复或无效，请核对发布清单。')
+    expected.add(slug)
+    const path='posts/'+slug+'/index.html'
+    check(files.get(path)?.size>0&&Object.hasOwn(manifest,prefix+path),
+      '正文页缺失或为空「'+(title||slug)+'」 /posts/'+slug+'/，已停止上传。请重新生成网站。')
+  }
+  for(const name of Object.keys(manifest)){
+    const slug=pageSlug(name.slice(prefix.length))
+    check(!slug||expected.has(slug),'生成了未列入发布清单的文章 /posts/'+slug+'/，已停止上传。')
+  }
 }
 
 function apiClient(ctx, github = false) {
@@ -370,6 +389,7 @@ async function deploy(api, base, project, ctx) {
     assets.set(key,{...file,ext})
     manifest['/' + name] = key
   }
+  checkArticles(ctx,files,manifest,'/')
   const {jwt} = await api(base + '/upload-token')
   check(typeof jwt === 'string' && jwt && !/\s/.test(jwt), 'Cloudflare 未签发有效的临时上传令牌。')
   const hashes = [...assets.keys()]
@@ -535,6 +555,10 @@ async function cloudflare(action,p,ctx) {
     // Both fields come from the saved submission, never from a pasted URL.
     const deploymentId=ctx.expectedDeploymentId
     check(validDeploymentId(deploymentId),'缺少可核验的部署编号，请在 Pages 控制台检查。')
+    if(action==='cfVerify'&&ctx.reviewChangedHost&&ctx.expectedPagesHost&&ctx.expectedPagesHost!==target){
+      return {id:deploymentId,pending:true,reconcile:{reason:'address',host:target,
+        current:validDeploymentId(current)?current:''},message:'Pages 正式地址已改变，未将新地址当作原部署。请先在控制台核对，再选择重新核验或归档。'}
+    }
     check(ctx.expectedPagesHost===target,'Pages 正式地址与保存记录不一致，已停止核验。')
     const candidate=validDeploymentId(current)&&current!==deploymentId?current:''
     const url='https://'+target
@@ -690,18 +714,32 @@ const offlinePage = Buffer.from('<!doctype html><html lang="zh-CN"><head><meta c
   '<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>文章已下线</title></head><body><main><h1>文章已下线</h1><a href="/">返回首页</a></main></body></html>\n')
 const offlineDigest = htmlDigest(offlinePage)
-const sftpPath = name=>safePath(name)&&/^[\p{L}\p{N} _./%+-]+$/u.test(name)&&!name.split('/').some(hidden)
+const sftpPath = name=>safePath(name)&&/^[\p{L}\p{N} _./%+-]+$/u.test(name)&&!name.split('/').some(hiddenAsset)
 const pageSlug = name=>/^posts\/([a-z0-9-]+)\/index\.html$/.exec(name)?.[1]
+// These hashes identify our own offline pages. Keep them in the confirmed
+// target index only, never inflate the list of files in a new transfer.
+function previousStubs(prior,siteId,target){
+  if(!prior||prior.pending||prior.siteId!==siteId||prior.target!==target)return {}
+  const stubs=Object.fromEntries(Object.entries(prior.files||{}).filter(([name,hash])=>
+    hash===offlineDigest&&validSlug(pageSlug(name))))
+  for(const slug of prior.legacyRetired||[]){
+    const path='posts/'+slug+'/index.html'
+    if(validSlug(slug)&&!prior.files?.[path]&&!Object.hasOwn(prior.pages,slug))stubs[path]=offlineDigest
+  }
+  return stubs
+}
 // Read back only recorded files, in bounded groups. A disconnect aborts the
 // check without changing the stored intent. Never issue put/rename on verify.
 async function inspectTransfer(dir,target,ctx,transfer) {
   const {previousSFTP:prior,pendingSFTP:job,siteId}=ctx
+  check(!prior||prior.siteId===siteId&&prior.target===target&&!prior.pending,'此目录与上次上传记录不一致，已停止核验。')
   check(job?.pending&&job.siteId===siteId&&job.target===target&&job.files?.['index.html'],
     '此站点与目录没有待核验的上传。')
   const files=Object.entries(job.files)
   check(files.every(([name,hash])=>sftpPath(name)&&/^[a-f0-9]{64}$/.test(hash)),'上次上传清单异常，已停止核验。')
   const pages=Object.assign(Object.create(null),prior?.pages)
-  const actual=Object.create(null),retired=[],verified=[],unrecognized=[]
+  const stubs=previousStubs(prior,siteId,target)
+  const actual=Object.assign(Object.create(null),stubs),retired=[],verified=[],unrecognized=[]
   const progress={total:files.length,matched:0,missing:0,changed:0,previous:0}
   const scratch=await mkdtemp(join(ctx.root,'.astrodesk-verify-'))
   try {
@@ -715,6 +753,7 @@ async function inspectTransfer(dir,target,ctx,transfer) {
         const slug=pageSlug(name)
         if(!info){
           progress.missing++
+          delete actual[name]
           if(slug)delete pages[slug]
           continue
         }
@@ -726,7 +765,7 @@ async function inspectTransfer(dir,target,ctx,transfer) {
           actual[name]=hash
           if(slug&&hash===offlineDigest){delete pages[slug];retired.push(slug)}
           else if(slug){pages[slug]=hash;verified.push(slug)}
-        }else if(hash===prior?.files?.[name]||(slug&&hash===prior?.pages?.[slug])){
+        }else if(hash===stubs[name]||hash===prior?.files?.[name]||(slug&&hash===prior?.pages?.[slug])){
           progress.previous++
           actual[name]=hash
         }else{
@@ -793,6 +832,8 @@ async function sftp(action,p,ctx) {
   const push = action === 'sshPush'
   const target = sftpTarget(p)
   const pages = Object.create(null),manifest=Object.create(null)
+  const stubs=previousStubs(ctx.previousSFTP,ctx.siteId,target)
+  const returning=[]
   let inspected
   const retired = p.retireSlugs ?? []
   const stub = '.astrodesk-offline-' + randomUUID() + '.html'
@@ -829,14 +870,16 @@ async function sftp(action,p,ctx) {
       for (let i=1;i<parts.length;i++) folders.add(parts.slice(0,i).join('/'))
       const page = /^posts\/([^/]+)\/index\.html$/.exec(name)
       manifest[name]=htmlDigest(await readFile(files.get(name).path))
+      if(stubs[name])returning.push(page[1])
       if (page && validSlug(page[1])) pages[page[1]] = manifest[name]
       if (name === 'index.html') for (const slug of retired) {
         const path='posts/'+slug+'/index.html'
-        manifest[path]=offlineDigest
         upload(stub,path)
       }
       upload(name,name)
     }
+    checkArticles(ctx,files,manifest)
+    for(const slug of retired)manifest['posts/'+slug+'/index.html']=offlineDigest
     for (const folder of folders) commands.push('-mkdir "./' + folder + '"')
     commands.push(...uploads)
   }
@@ -849,6 +892,7 @@ async function sftp(action,p,ctx) {
     }
     if(!push)return transfer(commands.join('\n'),ctx.root)
     if(retired.length)await verifyRetiredPages(dir,retired,pages,transfer,ctx.dist)
+    if(returning.length)await verifyRetiredPages(dir,returning,{},transfer,ctx.dist)
     ctx.submitted?.({pending:true,progress:{total:count,matched:0,missing:0,changed:0},
       sftpState:{target,siteId:ctx.siteId,pages:{...pages},files:manifest}})
     if(!retired.length)return transfer(commands.join('\n'),ctx.dist)
@@ -863,7 +907,7 @@ async function sftp(action,p,ctx) {
   else await run([])
   if(inspected)return inspected
   if (!push) return {message:'已通过密钥验证 SFTP 连接' + (dir ? '和目标目录' : '') + '。尚未测试写入权限。'}
-  return {sftpState:{target,siteId:ctx.siteId,pages},files:manifest,message:'已通过 SFTP 上传 ' + count + ' 个文件。' +
+  return {sftpState:{target,siteId:ctx.siteId,pages},files:{...stubs,...manifest},message:'已通过 SFTP 上传 ' + count + ' 个文件。' +
     (retired.length ? '已将 ' + retired.length + ' 篇文章替换为下线页。' : '') +
     (retained ? '另有 ' + retained + ' 篇旧文章未撤下。' : '') +
     '未清除旧图片等文件，原网址仍可能访问。'}

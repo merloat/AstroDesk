@@ -1,5 +1,6 @@
 import {validContact} from '../site/src/contact.mjs';
 import {normalizeStoredLink} from './link.mjs';
+import {fragmentId,isPageAnchor} from './anchors.mjs';
 import {exercise} from './exercise.mjs'
 import {sizeHints} from './size.mjs'
 import fs from 'node:fs'
@@ -168,6 +169,18 @@ export function inspect(db,root,{allowEmpty=false}={}){
   if(!name.startsWith('media/')&&safeFile(join(publicDir,name)))pages.add('/'+name)
  }
  const siteHost=db.site.url&&URL.canParse(db.site.url)?new URL(db.site.url).host:''
+ const articles=new Map(ready.map(post=>[post.slug,post]))
+ const targets=new Map()
+ function checkAnchor(href,target,source){
+  const id=fragmentId(href)
+  if(!target||isPageAnchor(id))return
+  if(!targets.has(target))targets.set(target,new Set(
+   Array.from(target.html.matchAll(/<h[1-4]\s+id="([^"]+)"/g),m=>m[1])))
+  if(!targets.get(target).has(id)){
+   const prefix=target===source?'':'《'+target.title+'》中'
+   add('hint','未找到页内目标',prefix+'找不到 '+(id?'#'+id:href)+'。请在编辑器中选中链接，按 ⌘K 重新指定标题或修改网址。',source)
+  }
+ }
  function checkPath(path,o){
   if(pages.has(path))return
   if(path.startsWith('/media/')){
@@ -203,14 +216,19 @@ export function inspect(db,root,{allowEmpty=false}={}){
    links++;try{
     if(!normalizeStoredLink(a[1]))throw Error()
     if(a[1].startsWith('#')){
-     add('hint','请核对页内链接',a[1]+' 已保留，请在预览中确认跳转位置。',o)
+     checkAnchor(a[1],o,o)
      continue
     }
     const relative=a[1].startsWith('/')&&!a[1].startsWith('//')
     const u=new URL(a[1],relative?(db.site.url||'https://astrodesk.invalid'):undefined)
     if(['mailto:','tel:'].includes(u.protocol))continue
     if(!['http:','https:'].includes(u.protocol)||u.username||u.password||/^\.+$/.test(u.hostname))throw Error()
-    if(relative||u.host===siteHost)checkPath(decodeURI(u.pathname),o)
+    if(relative||u.host===siteHost){
+     const path=decodeURI(u.pathname)
+     checkPath(path,o)
+     const article=u.hash&&path.match(/^\/posts\/([^/]+)(?:\/(?:index\.html)?)?$/)
+     if(article)checkAnchor(u.hash,articles.get(article[1]),o)
+    }
     else if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
    }catch{add('hint','有链接格式异常','请在编辑器内检查链接。',o)}
   }

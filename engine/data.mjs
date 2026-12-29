@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import {saveFolder} from './storage.mjs';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import clean from 'sanitize-html';
 import {MAX_POST_HTML,truncate} from './limits.mjs';
 import {normalizeStoredLink,restoreLegacyLinks} from './link.mjs';
+import {headingId} from './anchors.mjs';
 const {join}=path;
 const cut=(v,n=200)=>typeof v==='string'?truncate(v.trim(),n):'';
 const values=(v,list,def)=>list.includes(v)?v:def;
@@ -18,11 +20,19 @@ export function html(value) {
   const input=String(value||'').toWellFormed();
   const tooLong='正文超出单篇大小限制，未覆盖原文。请先导出完整正文，再拆分为多篇。';
   if(input.length>MAX_POST_HTML)throw Error(tooLong);
+  const anchors=new Set();
+  function heading(tag,attrs){
+    const id=headingId(attrs['data-astrodesk-anchor']||attrs.id);
+    if(!id||anchors.has(id))return {tagName:tag,attribs:{}};
+    anchors.add(id);
+    return {tagName:tag,attribs:{id}};
+  }
   const result=clean(input,{
     allowedTags:'p h1 h2 h3 h4 strong b em i s u del ul li ol blockquote pre code img a br hr mark'.split(' '),
-    allowedAttributes:{a:['href','rel','title'],img:['src','alt','title'],ol:['start']},
+    allowedAttributes:{a:['href','rel','title'],img:['src','alt','title'],ol:['start'],h1:['id'],h2:['id'],h3:['id'],h4:['id']},
     allowedSchemes:['https','http','mailto','tel'],allowProtocolRelative:false,
-    transformTags:{a:(tag,attrs)=>({tagName:'a',attribs:{href:normalizeStoredLink(attrs.href),rel:'noopener noreferrer'}})},
+    transformTags:{h1:heading,h2:heading,h3:heading,h4:heading,
+      a:(tag,attrs)=>({tagName:'a',attribs:{href:normalizeStoredLink(attrs.href),rel:'noopener noreferrer'}})},
     exclusiveFilter:f=>f.tag==='a'&&!f.attribs.href?'excludeTag':f.tag==='img'&&!pic(f.attribs.src),
   });
   if(result.length>MAX_POST_HTML)throw Error(tooLong);
@@ -216,9 +226,12 @@ async function validateBackup(b){
  }
  return {site,posts,media,mediaBytes};
 }
-export async function backup(root,db,dir){
+export async function backup(root,db,dir,receipt){
+ dir=saveFolder(root,dir);
  const {files,size}=inventory(root,db);
  checkSize(size.mediaBytes,size.estimatedBytes);
+ const disk=fs.statfsSync(dir);
+ if(disk.bavail*disk.bsize<size.estimatedBytes)throw Error('备份磁盘空间不足，请更换文件夹。');
  const media={};
  for(const {name,path} of files)media[name]=fs.readFileSync(path).toString('base64');
  const b=envelope(db,media);
@@ -239,7 +252,9 @@ export async function backup(root,db,dir){
    hash.update(chunk.subarray(0,n));
    offset+=n;
   }
-  if(hash.digest('hex')!==createHash('sha256').update(body).digest('hex'))throw Error('备份写入校验失败。请检查磁盘或改选文件夹。');
+  const digest=hash.digest('hex');
+  if(digest!==createHash('sha256').update(body).digest('hex'))throw Error('备份写入校验失败。请检查磁盘或改选文件夹。');
+  if(receipt)receipt.stamp=digest.slice(0,28);
  }catch(e){
   // Only remove the partial file reserved by this invocation.
   try{fs.unlinkSync(file)}catch{}
@@ -280,7 +295,8 @@ export function recoverRestore(root){
   const receipt=join(root,manualBackupReceipt);
   if(fs.lstatSync(receipt,{throwIfNoEntry:false})?.isFile())
    fs.renameSync(receipt,join(archive,manualBackupReceipt));
-  for(const name of ['history','media']){
+  // An old preview can contain unrelated files saved by earlier versions.
+  for(const name of ['history','media','preview']){
    const saved=join(old,name);
    if(fs.existsSync(saved))fs.renameSync(saved,join(archive,name));
   }

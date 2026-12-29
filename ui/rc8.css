@@ -1,0 +1,33 @@
+.mergeChoice{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--violet);margin-top:8px;cursor:pointer}
+.mergeChoice input[type=checkbox]{width:15px;height:15px;accent-color:var(--accent);padding:0;margin:0}
+button.wizardIntro,.firstChoices button{display:flex;text-align:left;white-space:normal;justify-content:flex-start;gap:12px;min-width:0;height:auto;box-shadow:none}
+button.wizardIntro{width:100%;margin:12px 0 18px;padding:15px 20px;background:var(--surface);color:var(--violet);border:1px solid var(--line);border-radius:15px}
+.firstChoices span,.wizardIntro span{flex:1;min-width:0}
+.wizardIntro small,.firstChoices small{display:block;font-weight:400;color:var(--text2);margin-top:4px;line-height:1.55}
+.modal.firstSteps{width:min(660px,90vw)}
+.firstSteps .modalbody{padding-top:4px}
+.firstBanner{border-radius:16px;padding:17px 21px;margin-bottom:17px;background:linear-gradient(94deg,var(--tint) 0%,color-mix(in srgb,var(--tint) 91%, transparent) 45%,transparent 104%),url(art/banner.webp) 70% 58%/cover}
+body[data-theme=wheat] .firstBanner{background-image:linear-gradient(90deg,var(--tint),transparent),url(art/wheat-banner.svg)}
+body[data-theme=bamboo] .firstBanner{background-image:linear-gradient(90deg,var(--tint),transparent),url(art/bamboo-banner.svg)}
+.firstBanner h3,.firstBanner span{display:block;font-size:20px;max-width:71%;overflow-wrap:anywhere;margin:3px 0}
+.firstBanner span{font-size:13px;color:var(--text2)}
+.firstBanner small{color:var(--violet);font-weight:600}
+.firstChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin:12px 0 15px}
+.firstChoices button{padding:16px 13px;align-items:center;gap:10px;border:1px solid var(--line);border-radius:14px;background:var(--canvas)}
+.firstChoices button:hover,button.wizardIntro:hover{background:var(--tint);border-color:var(--accent)}
+.firstChoices i,.firstRow i{display:grid;place-items:center;width:36px;height:36px;flex:none;color:var(--violet);background:var(--tint);border-radius:11px;font-style:normal}
+.firstChoices button:nth-child(3) i{color:var(--green);background:var(--greenTint)}
+.firstGoal,.diagnosticIntro,.firstRow{display:flex;gap:13px;align-items:center;overflow-wrap:anywhere}
+.firstGoal{color:var(--violet);margin-bottom:6px}
+.firstRow{padding:12px 0;border-bottom:1px solid var(--line)}
+.firstRow>div{flex:1}
+.firstRow i{height:25px;width:25px;border-radius:50%;font-size:12px;font-weight:600}
+.firstSteps p,.diagnosis p{font-size:13px;line-height:1.55;margin:3px 0 0}
+.firstSteps .modalbody>small{display:block;padding-top:9px;color:var(--muted)}
+.firstList{margin:5px 0 10px 38px;color:var(--violet);font-size:13px}
+.firstList summary{cursor:pointer}
+.firstList div{display:grid;grid-template-columns:1fr 1fr;gap:7px;overflow-wrap:anywhere;padding:5px 0;color:var(--text2)}
+.diagnosticIntro>svg{color:var(--green);flex:none}
+.diagnosticPreview{font:13px/1.82 ui-monospace,monospace;padding:15px 18px;border-radius:14px;background:var(--canvas);border:1px solid var(--line);user-select:text;-webkit-user-select:text;white-space:pre-wrap}
+.diagnosis small{color:var(--text2)}
+@media(max-height:730px){.firstBanner{padding:11px 17px;margin-bottom:11px}.firstRow{padding:8px 0}.firstChoices button{padding:13px}}

@@ -2,8 +2,9 @@ import {validContact} from '../site/src/contact.mjs';
 import fs from 'node:fs';
 import {localSiteId,withdrawalPlan,publishEntry} from './publication.mjs';
 import {recoverRestore,loadLibrary,backupSize,verifyMedia,previewRestore} from './data.mjs';
-import {withLibraryLock} from './library.mjs';
-import {rememberBackup,recoveryInfo,readDraft,writeDraftFile,mediaAudit,isolateMedia,exactRepair,storeImage,historyMedia,validSnapshot} from './health.mjs';
+import {withLibraryLock,initialize} from './library.mjs';
+import {saveFolder,replacePreview} from './storage.mjs';
+import {rememberBackup,recoveryInfo,readDraft,restoreDraftImages,writeDraftFile,mediaAudit,isolateMedia,exactRepair,storeImage,historyMedia,validSnapshot} from './health.mjs';
 import {spaces,favorite,palette,inspect} from './studio.mjs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -21,14 +22,27 @@ catch(e){let msg=String(e.message||e).slice(-1500);if(secret)msg=msg.replaceAll(
 async function main({action,payload:p={},root,legacy}){
  if(!path.isAbsolute(root))throw Error('数据路径无效。');
  // These rescue paths never modify or require the current library.
+ if(action==='publishURLCheck')return (await import('./url-check.mjs')).publishURLCheck(p);
+ if(action==='diagnosticExport'){
+  if(p.confirmed!==true)throw Error('请先确认导出本地诊断。');
+  const {diagnosticText}=await import('./diagnostics.mjs');
+  const text=diagnosticText(p.info);
+  if(p.preview!==text)throw Error('诊断信息已变化，请重新预览。');
+  const folder=saveFolder(root,p.dir);
+  const dest=fs.mkdtempSync(join(folder,'星笺诊断-'));
+  fs.writeFileSync(join(dest,'诊断.txt'),text,{flag:'wx',mode:0o600});
+  return dest
+ }
  if(action==='releaseCheck')return (await import('./updates.mjs')).releaseCheck(p);
+ if(action==='workspaceCreate'&&p.rescue===true&&p.confirmed===true)
+  return spaces(action,{title:p.title,sample:false},{root,app,legacy});
  if(action==='workspaceList')return spaces(action,p,{root,app,legacy});
  if(action==='previewBackup')return previewBackup(p.path);
  if(action==='previewRestore')return previewRestore(p.path,p.stamp);
  if(action==='restore'&&p.newSpace===true)return restore(root,p.path,null,{newSpace:true,stamp:p.stamp});
  if(action==='rescueDraft'){
   if(typeof p.html!=='string'||!path.isAbsolute(p.dir))throw Error('请先选择一个本机文件夹。');
-  const dest=fs.mkdtempSync(join(p.dir,'星笺未保存稿-'));
+  const dest=fs.mkdtempSync(join(saveFolder(root,p.dir),'星笺未保存稿-'));
   // Preserve the exact editor contents and metadata, not a truncated or executed document.
   const target=join(dest,'未保存稿.json')
   writeDraftFile(target,JSON.stringify({format:'AstroDesk-draft',title:p.title||'',html:p.html,text:p.text||'',fields:p.fields||{}},null,2))
@@ -71,17 +85,10 @@ async function locked(action,p,root,legacy){
  const file=join(root,'studio.json'),history=join(root,'history'),media=join(root,'media');
  const existing=fs.lstatSync(file,{throwIfNoEntry:false});
  if(existing&&!existing.isFile())throw Error('站点资料文件异常，请保留原文件，选择其他站点或从备份恢复。');
- if(!existing){
-  const previous=fs.readdirSync(root).some(name=>name!=='.DS_Store'&&!/^\.astrodesk-write\.sqlite(?:-(?:journal|shm|wal))?$/.test(name));
-  if(previous||p.rev!==undefined)throw Error('原站点缺少资料文件，已停止初始化。请保留目录，并从整站备份恢复。');
- }
+ if(!existing)initialize(root,app,seed,p.rev);
  for(const dir of [root,history,media,join(root,'backups')]){
   fs.mkdirSync(dir,{recursive:true});
   if(!fs.lstatSync(dir).isDirectory())throw Error('资料库目录异常，请保留原文件并检查文件夹。');
- }
- if(!existing){
-  for(let i=1;i<=3;i++){let f='scene'+i+'.webp';if(!fs.existsSync(join(media,f)))fs.copyFileSync(join(app,'ui/art',f),join(media,f))}
-  atomic(file,JSON.stringify(seed()));
  }
  const db=loadLibrary(file);
  if(p.rev!==undefined&&db.rev!==p.rev)throw Error('资料已由另一个窗口更新。请保留未保存内容，写作时点「处理冲突」继续。');
@@ -130,7 +137,14 @@ async function locked(action,p,root,legacy){
  }
  if(action==='importDraft'){
   if(p.rev!==db.rev)throw Error('请重新核对当前站点。');
-  const {post,missing}=await readDraft(root,p.path);
+  const {post,missing,stamp,roles}=await readDraft(root,p.path);
+  if(p.stamp!==undefined&&p.stamp!==stamp)throw Error('应急稿或图片已变化，请重新选择并核对。');
+  if(p.preview||missing.length&&!p.confirmed)return {title:post.title,missing,roles,stamp};
+  if(missing.length){
+   if(p.confirmed!==true||p.stamp!==stamp)throw Error('请先核对应急稿中缺少的图片。');
+   await restoreDraftImages(root,db,p,post,missing,decodeImage);
+  }
+  await verifyMedia(root,{site:{},posts:[post]});
   db.posts.unshift(post);
   flagRecovery(post.id,'import');
   return {db:persist(),id:post.id,missing};
@@ -207,9 +221,8 @@ async function locked(action,p,root,legacy){
  if(action==='mediaAudit')return mediaAudit(root,db);
  if(action==='mediaIsolate')return isolateMedia(root,db,p);
  if(action==='listMedia')return fs.readdirSync(media,{withFileTypes:true}).filter(f=>f.isFile()&&mediaRE.test('/media/'+f.name)).map(f=>{const s=fs.lstatSync(join(media,f.name));return {src:'/media/'+f.name,bytes:s.size,mtime:s.mtimeMs}}).sort((a,b)=>b.mtime-a.mtime);
- if(action==='importImage'){
-   const original=exactRepair(p,app);
-   if(original)return storeImage(root,db,p,original);
+ if(action==='importImage')return storeImage(root,db,p,exactRepair(p,app)||await decodeImage(p));
+ async function decodeImage(p){
    const sharp=(await import('sharp')).default;
    if(!p.data&&(!path.isAbsolute(p.path)||!/\.(png|jpg|jpeg|webp|heic|heif|avif|gif|tiff?)$/i.test(p.path)))throw Error('请选择 JPG、PNG、WebP 等图片。');
    if(!p.data&&fs.statSync(p.path).size>60000000)throw Error('图片超过 60 MB，请先缩小。');
@@ -231,13 +244,20 @@ async function locked(action,p,root,legacy){
     out=await image.resize(2400,2400,{fit:'inside',withoutEnlargement:true}).webp({quality:86}).toBuffer();
     if(animated&&(await sharp(out).metadata()).pages!==meta.pages)throw Error();
    }catch{throw Error(animated?animationError:unreadable)}
-   return storeImage(root,db,p,out);
+   return out;
  }
- if(['autoEnable','autoDisable','autoInfo','autoTick','autoNow'].includes(action)){
+ if(['autoEnable','autoDisable','autoInfo','autoTick','autoNow','autoVerify'].includes(action)){
   const {automatic}=await import('./automatic.mjs')
   return automatic(root,db,action,p)
  }
- if(action==='backupSize')return backupSize(root,db);
+ if(action==='backupSize'){
+  const info=backupSize(root,db);
+  if(p.dir){
+   const disk=fs.statfsSync(saveFolder(root,p.dir));
+   info.freeBytes=disk.bavail*disk.bsize;
+  }
+  return info;
+ }
  if(action==='backup'){
   const dest=await backup(root,db,p.dir);
   rememberBackup(root,dest);
@@ -247,23 +267,28 @@ async function locked(action,p,root,legacy){
  if(action==='markdown'){
   const o=oldPost();
   await verifyMedia(root,{site:{},posts:[o]});
-  const dir=fs.mkdtempSync(join(p.dir,'星笺文章-'));
+  const dir=fs.mkdtempSync(join(saveFolder(root,p.dir),'星笺文章-'));
   const Turndown=(await import('turndown')).default;
-  const md=new Turndown({headingStyle:'atx',codeBlockStyle:'fenced'});md.addRule('line',{filter:['s','del'],replacement:c=>'~~'+c+'~~'});
+  const md=new Turndown({headingStyle:'atx',codeBlockStyle:'fenced',emDelimiter:'*'});
   md.addRule('underline',{filter:'u',replacement:c=>'<u>'+c+'</u>'});
   // Turndown calls escape only for ordinary text nodes, not code or URLs.
   // Literal HTML and entity examples must stay visible after Astro renders.
   const escapeText=md.escape.bind(md);
-  md.escape=value=>escapeText(value).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+  md.escape=value=>escapeText(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/~/g,'&#126;')
    // Astro's smart punctuation otherwise turns <!-- --> into <!– –>.
    .replace(/-{2,}|\.{3,}|["']/g,part=>[...part].map(c=>'&#'+c.charCodeAt(0)+';').join(''));
-  // CommonMark cannot open/close ** around punctuation between letters,
-  // e.g. 第一**（重点）**第二. Keep normal Markdown whenever unambiguous.
-  md.addRule('strongBoundary',{filter:['b','strong'],replacement(content){
-    if(!content.trim())return '';
-    return /^[\p{P}\p{S}]|[\p{P}\p{S}]$/u.test(content)
-     ? '<strong>'+content+'</strong>' : '**'+content+'**';
-  }});
+  // Chinese words can touch emphasis on both sides. Underscores then
+  // become literal, and even asterisks may fail at punctuation boundaries.
+  for(const [tag,filter,mark] of [['strong',['b','strong'],'**'],['em',['em','i'],'*'],['del',['s','del'],'~~']]){
+   md.addRule(tag+'Boundary',{filter,replacement(content){
+     if(!content.trim())return '';
+     return /^[\p{P}\p{S}]|[\p{P}\p{S}]$/u.test(content)
+      ? '<'+tag+'>'+content+'</'+tag+'>' : mark+content+mark;
+   }});
+  }
+  // Markdown headings alone cannot carry an author's existing fragment ID.
+  md.addRule('anchoredHeading',{filter:node=>/^H[1-4]$/.test(node.nodeName)&&node.hasAttribute('id'),
+    replacement:(_,node)=>'\n\n'+node.outerHTML+'\n\n'});
   // Rewrite only image destinations. The same paths may be quoted in prose,
   // code, metadata or external links, all of which must remain untouched.
   const localImage=src=>mediaRE.test(src)?'.'+src:src;
@@ -297,9 +322,9 @@ async function locked(action,p,root,legacy){
     '已确认 GitHub 当前分支与提交编号一致。源码同步成功，网站部署状态请另行核对。'}
   return {db,pending:state.pending,partial:state.partial,message:state.message,progress:state.progress}
  }
- if(action==='cfVerify'||action==='cfReconcile'){
+ if(action==='cfVerify'||action==='cfReconcile'||action==='cfArchive'){
   const {pagesHost,pendingDeployment}=await import('./pages.mjs')
-  const {resolveDeployment,reconcileDeployment}=await import('./publication.mjs')
+  const {resolveDeployment,reconcileDeployment,archiveDeployment}=await import('./publication.mjs')
   const {remote}=await import('./remote.mjs')
   const c=db.connections.cf
   if(p.rev!==db.rev||c.project!==p.project||c.accountId!==p.accountId)
@@ -307,10 +332,16 @@ async function locked(action,p,root,legacy){
   const pending=pendingDeployment(db,c)
   if(!pending)throw Error('当前项目没有待核验的部署。')
   if(!pending.deploymentId)throw Error('旧版未保存部署编号，请在 Pages 控制台核对。')
+  if(action==='cfArchive'){
+    archiveDeployment(db,pending,p)
+    persist()
+    return {db,message:'旧任务已归档为结果未知，未操作远端。下次发布会重新读取并确认当前项目。'}
+  }
   if(action==='cfReconcile'&&(!pending.reconcile?.current||p.current!==pending.reconcile.current||
       p.prior!==pending.deploymentId||p.confirmed!==true))
     throw Error('请核对待确认的部署和当前正式部署编号。')
   const state=await remote(action,c,{secret,fetch:globalThis.fetch,
+    reviewChangedHost:p.checkHost===true,
     expectedPagesHost:pagesHost(pending.url),expectedDeploymentId:pending.deploymentId,
     expectedCurrent:pending.reconcile?.current})
   if(action==='cfReconcile'){
@@ -407,13 +438,11 @@ async function locked(action,p,root,legacy){
     const built=spawnSync(process.execPath,[join(app,'node_modules/astro/bin/astro.mjs'),'build'],{cwd:project,env:{...process.env,ASTRO_TELEMETRY_DISABLED:'1',NO_COLOR:'1',NO_UPDATE_NOTIFIER:'1',DO_NOT_TRACK:'1'},timeout:120000,encoding:'utf8',maxBuffer:3000000});
     if(built.status!==0||!fs.existsSync(join(dist,'index.html')))throw Error('Astro 未能生成页面。'+String(built.error||built.stderr||built.stdout).slice(-1100));
     if(preview){
-      const dest=join(root,'preview'),tmp=join(stage,'previous');
-      if(fs.existsSync(dest))fs.renameSync(dest,tmp);
-      try{fs.renameSync(dist,dest)}catch(e){if(fs.existsSync(tmp))fs.renameSync(tmp,dest);throw e}
-      const post=data.posts.find(o=>o.id===p.focus);return {path:post?'/posts/'+post.slug+'/':'/',count:data.posts.length};
+      const retained=replacePreview(root,dist);
+      const post=data.posts.find(o=>o.id===p.focus);return {path:post?'/posts/'+post.slug+'/':'/',count:data.posts.length,retained};
     }
     if(action==='export'){
-      const dest=fs.mkdtempSync(join(p.dir,'星笺网站-'));
+      const dest=fs.mkdtempSync(join(saveFolder(root,p.dir),'星笺网站-'));
       fs.cpSync(site,join(dest,'astro'),{recursive:true});fs.cpSync(dist,join(dest,'dist'),{recursive:true});return dest;
     }
   }
@@ -436,6 +465,7 @@ async function locked(action,p,root,legacy){
   let res
   try{
    res=await remote(action,request,{root,site,dist,secret,fetch:globalThis.fetch,
+     expectedArticles:write?db.posts.filter(o=>o.status==='ready').map(({slug,title})=>({slug,title})):undefined,
      submitted:write?submitted:undefined,
      siteId:write?localSiteId(root):undefined,expectedGitHub,expectedPagesHost,reviewedPages,previousSFTP:sshState})
   }catch(error){

@@ -1,0 +1,19 @@
+/* Keep counts, dates, and the backup volume legible in all four palettes. */
+#autoStatus .path,.draftRepair .hist small,.backupFile { overflow-wrap:anywhere }
+#autoStatus .path { font-size:12px; color:var(--text2); margin:3px 0 12px }
+.backupMetrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--soft); padding:14px 4px; border-radius:13px; font-size:13px }
+.backupMetrics>div { display:flex; align-items:center; justify-content:center; gap:9px }
+.backupMetrics>div+div { border-left:1px solid var(--stroke) }
+.backupMetrics b { font-size:22px; line-height:1.25; font-variant-numeric:tabular-nums }
+#autoStatus .ok,.draftRepair .selectedImage { color:var(--green) }
+#autoStatus .unknown { color:var(--text2) }
+#autoStatus .failed { color:var(--warm) }
+.backupTimes { display:flex; flex-wrap:wrap; gap:4px 24px; font-size:13px; margin:14px 0 5px; color:var(--text2) }
+.backupDisk,.backupFile small { display:block }
+#autoStatus summary { cursor:pointer; color:var(--violet); font-size:13px; padding:5px 0 }
+.backupFile { display:flex; align-items:center; gap:12px; padding:9px 0; border-bottom:1px solid var(--line); font-size:13px }
+.backupFile>div { flex:1; min-width:0 }
+.backupFile b { font-weight:500; user-select:text; -webkit-user-select:text }
+.modal.draftRepair { width:min(600px,90vw) }
+.draftRepair .hist .path { margin:3px 0 }
+.draftRepair footer { flex-wrap:wrap }

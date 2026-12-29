@@ -125,7 +125,10 @@ test('应急导出恢复为独立草稿，不继承发布状态、旧网址或�
  const name='a'.repeat(28)+'.webp'
  const dest=run('rescueDraft',{dir,title:'新一稿',html:'<p>正文</p><script>evil()</script>',fields:{...article,cover:'/media/'+name,category:'自然',tags:['清晨']}})
  const path=join(dest,'未保存稿.json')
- const result=run('importDraft',{path,rev})
+ const preview=run('importDraft',{path,rev})
+ assert.deepEqual(preview.missing,[name])
+ assert.equal(run('load').rev,rev)
+ const result=run('importDraft',{path,rev,stamp:preview.stamp,mode:'text',confirmed:true})
  const copy=result.db.posts.find(o=>o.id===result.id)
  assert.notEqual(copy.id,article.id);assert.notEqual(copy.slug,article.slug)
  assert.equal(copy.status,'draft')

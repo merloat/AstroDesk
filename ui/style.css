@@ -28,7 +28,7 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:.78}
 /* WKWebView places the insertion caret on the first placeholder glyph.
    Offset only the hint so that real text always starts at the caret. */
 input,textarea,.ProseMirror{caret-color:var(--accent)}
-input:focus::placeholder,textarea:focus::placeholder{text-indent:6px}
+input:focus::placeholder,textarea:focus::placeholder,.search input::placeholder{text-indent:6px}
 input:focus,select:focus,textarea:focus,.search:focus-within{border-color:var(--accentHi);box-shadow:0 0 0 3px var(--selected)}
 aside#sidebar{padding:44px 14px 14px;display:flex;flex-direction:column;min-height:0;overflow-y:auto;background:var(--sidebar);border-right:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:10px;padding:5px 8px 4px}

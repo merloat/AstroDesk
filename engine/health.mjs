@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import {join,basename,isAbsolute} from 'node:path'
-import {id,now,uid,postInfo,json,atomic,mediaList,mediaRE,checkImage,imageState,manualBackupReceipt as receipt} from './data.mjs'
+import {id,now,uid,postInfo,json,atomic,backupSize,mediaList,mediaRE,checkImage,imageState,manualBackupReceipt as receipt} from './data.mjs'
 import {MAX_POST_HTML} from './limits.mjs'
 
 const nameRE=/^[a-zA-Z0-9-]{4,50}$/
@@ -93,7 +93,39 @@ export async function readDraft(root,file){
  for(const name of mediaList({site:{},posts:[post]})){
   if((await imageState(root,name)).status!=='ok')missing.push(name)
  }
- return {post,missing}
+ const roles={}
+ mediaUse({site:{}},post,(src,role)=>{roles[basename(src)]=role})
+ return {post,missing,roles,stamp:uid(JSON.stringify([draft,missing]))}
+}
+
+// Decode all selections before changing the library. Picking or cancelling
+// never imports an image. Only the new, uncommitted draft receives new URLs.
+export async function restoreDraftImages(root,db,p,post,missing,decodeImage){
+ if(p.mode==='text'){
+  post.cover=post.coverAlt=''
+  post.html=post.html.replace(/<img\b[^>]*>/gi,'')
+  return
+ }
+ if(p.mode!=='replace'||missing.some(name=>typeof p.replacements?.[name]!=='string'||!isAbsolute(p.replacements[name])))
+  throw Error('请为每一项选择替代图片，或仅恢复文字。')
+ const map=new Map(),images=new Map()
+ const cap=backupSize(root,db)
+ let total=cap.mediaBytes
+ for(const name of missing){
+  const bytes=await decodeImage({path:p.replacements[name]})
+  const src='/media/'+uid(bytes)+'.webp'
+  map.set('/media/'+name,src)
+  if(images.has(src))continue
+  if(!stat(join(root,src)))total+=bytes.length
+  if(total>cap.maxMediaBytes)throw Error('补图后将超过整站备份图片上限。请缩小图片或仅恢复文字。')
+  images.set(src,bytes)
+ }
+ if(map.has(post.cover))post.cover=map.get(post.cover)
+ post.html=post.html.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi,(tag,src)=>
+   map.has(src)?tag.replace('src="'+src+'"','src="'+map.get(src)+'"'):tag)
+ // Recheck the final body after replacing shorter illustration names.
+ post.html=postInfo(post).html
+ for(const bytes of images.values())await storeImage(root,db,{},bytes)
 }
 
 function mediaUse(db,post,record){
@@ -195,7 +227,13 @@ export async function storeImage(root,db,p,bytes){
  if(current.status==='ok')return src
  if(current.status==='unreadable')throw Error('原文件无法安全读取。请检查文件权限和磁盘。')
  if(current.status==='missing'){
-  fs.writeFileSync(dest,bytes,{flag:'wx',mode:0o600})
+  // Never leave a truncated, discoverable asset after a full disk. Publish
+  // only the complete file and refuse to replace a concurrent import.
+  const pending=dest+'.'+id()+'.tmp'
+  try{
+   fs.writeFileSync(pending,bytes,{flag:'wx',mode:0o600,flush:true})
+   fs.linkSync(pending,dest)
+  }finally{try{fs.unlinkSync(pending)}catch{}}
  }else{
   // Keep an exact copy before atomically healing a known content address.
   // A different source cannot replace the bytes of an existing image.

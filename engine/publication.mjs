@@ -24,12 +24,23 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 // merely because Swift serialised its keys in a different order.
 const fingerprint = value => digest(Object.keys(value||{}).filter(key=>!['updated','status','previous'].includes(key)).sort().map(k=>[k,value[k]]))
 
+// A retained SFTP page can predate a domain change and several uploads.
+// An explicit blank prevents falling back to a newly configured domain.
+function priorOrigin(prior,slug){
+  if(!prior||prior.estimated)return ''
+  if(prior.pageURLs)return Object.hasOwn(prior.pageURLs,slug)?prior.pageURLs[slug]:''
+  if(!prior.slugs?.includes(slug))return ''
+  return prior.siteURL||(prior.action==='cfDeploy'&&pagesHost(prior.url)?'https://'+pagesHost(prior.url):'')
+}
+function rememberOrigins(prior,slugs){
+  return Object.fromEntries(slugs.filter(validSlug).map(slug=>[slug,priorOrigin(prior,slug)]))
+}
 export function publishEntry(db,action,p,res,withdrawn=[],changes) {
   const posts=ready(db)
-  const entry={time:new Date().toISOString(),action,pending:!!res.pending,ids:posts.map(o=>o.id),slugs:posts.map(o=>o.slug),
+  const entry={time:new Date().toISOString(),action,generated:true,pending:!!res.pending,ids:posts.map(o=>o.id),slugs:posts.map(o=>o.slug),
     fingerprints:posts.map(fingerprint),siteHash:fingerprint(db.site),
     target:p.repo||p.project||p.host,url:res.url||'',withdrawn}
-  if(action!=='ghPush'&&db.site?.url)entry.siteURL=db.site.url
+  if(db.site?.url)entry.siteURL=db.site.url
   if(changes)entry.changes=changes
   if(entry.pending&&action!=='cfDeploy')entry.jobId=randomUUID()
   if(action==='ghPush') {
@@ -40,11 +51,21 @@ export function publishEntry(db,action,p,res,withdrawn=[],changes) {
     entry.target=res.sftpState.target
     entry.siteId=res.sftpState.siteId
     entry.pages=res.sftpState.pages
+    const prior=previousSFTP(db,entry.siteId,entry.target,true)
+    entry.pageURLs=rememberOrigins(prior,Object.keys(entry.pages))
+    for(const slug of entry.slugs)entry.pageURLs[slug]=entry.siteURL||''
+    if(withdrawn.length)entry.withdrawnURLs=rememberOrigins(prior,withdrawn)
+    for(const slug of withdrawn)delete entry.pageURLs[slug]
     if(res.sftpState.files||res.files)entry.files=res.sftpState.files||res.files
     if(res.progress)entry.progress=res.progress
   }
   if(action==='cfDeploy') {
     entry.accountId=p.accountId
+    if(withdrawn.length){
+      const prior=previousEntry(db,action,p)
+      entry.withdrawnURLs=rememberOrigins(prior,withdrawn)
+      if(pagesHost(prior?.url))entry.previousPagesURL='https://'+pagesHost(prior.url)
+    }
     if(res.id)entry.deploymentId=res.id
     if(res.failed)entry.failed=true
   }
@@ -84,7 +105,7 @@ export function recordPublication(db,entry,{resolving=false}={}) {
     if(!item.pending)confirmed.add(key)
   }
   db.publishTargets=stored
-  db.publishLog=next.slice(0,30).map(({files,pages,fingerprints,siteHash,...receipt})=>receipt)
+  db.publishLog=next.slice(0,30).map(({files,pages,pageURLs,fingerprints,siteHash,...receipt})=>receipt)
 }
 // The intention is saved before updating a Git ref or renaming SFTP files.
 // On restart use the original, immutable snapshot rather than today's drafts.
@@ -118,6 +139,9 @@ export function resolveTransfer(db,job,result,{checked=false}={}) {
       record.files=result.files||state.files
       if(result.partial){
         const matched=new Set(result.verified)
+        const prior=previousSFTP(db,job.siteId,job.target,true)
+        record.pageURLs=rememberOrigins(prior,Object.keys(state.pages))
+        for(const slug of matched)record.pageURLs[slug]=job.siteURL||''
         for(const key of ['ids','slugs','fingerprints'])record[key]=job[key].filter((_,i)=>matched.has(job.slugs[i]))
         record.withdrawn=result.retired
         record.partial=true
@@ -138,6 +162,23 @@ export function resolveDeployment(db,pending,result) {
   if(result.failed)record.failed=true
   if(result.pending&&result.reconcile)record.reconcile=result.reconcile
   recordPublication(db,record,{resolving:true})
+}
+export function archiveDeployment(db,job,request){
+  const change=job?.reconcile
+  if(!job?.pending||job.action!=='cfDeploy'||!job.deploymentId||change?.reason!=='address'||
+     !pagesHost(change.host)||change.host===pagesHost(job.url)||request.confirmed!==true||
+     request.prior!==job.deploymentId||request.host!==change.host||request.current!==change.current||
+     request.accountId!==job.accountId||request.project!==job.target)
+    throw Error('正式地址或待核验任务已改变，请先重新核验项目并在控制台核对。')
+  // Do not claim deployment success or discard the last confirmed slugs.
+  // The estimated baseline forces a new live review + separate confirmation.
+  const prior=publicationList(db).find(r=>r.action==='cfDeploy'&&!r.failed&&!r.pending&&
+    r.accountId===job.accountId&&r.target===job.target)
+  const slugs=[...new Set([...(prior?.slugs||[]),...(job.slugs||[]),...(job.withdrawn||[])].filter(validSlug))]
+  const archived={...job,pending:false,archived:true,estimated:true,checkedAt:new Date().toISOString(),
+    observedHost:change.host,observedDeployment:change.current,slugs,ids:[]}
+  for(const key of ['reconcile','siteHash','fingerprints','changes'])delete archived[key]
+  recordPublication(db,archived,{resolving:true})
 }
 export function reconcileDeployment(db,pending,state) {
   const prior=pending?.reconcile
@@ -169,7 +210,21 @@ function previousSlugs(db,entry) {
 }
 export function previousSFTP(db,siteId,sshTarget,confirmedOnly=false) {
   const state=(db.publishTargets||[]).find(r=>r.action==='sshPush'&&r.target===sshTarget&&r.siteId===siteId&&(!confirmedOnly||!r.pending))||db.sftpState
-  return sshTarget&&siteId&&state?.target===sshTarget&&state.siteId===siteId&&state.pages ? state : null
+  if(!sshTarget||!siteId||state?.target!==sshTarget||state.siteId!==siteId||!state.pages)return null
+  if(state.pending||state.pageURLs)return state
+  // RC7 dropped offline hashes on the next ordinary upload. Reconstruct only
+  // explicit, completed withdrawals in this site's history. The adapter still
+  // requires an exact byte match to the offline page before accepting one.
+  const seen=new Set(Object.keys(state.pages)),legacyRetired=[]
+  for(const item of db.publishLog||[]){
+    if(item.action!=='sshPush'||item.target!==sshTarget||item.siteId!==siteId||item.pending||item.failed)continue
+    for(const slug of item.slugs||[])seen.add(slug)
+    for(const slug of item.withdrawn||[]){
+      if(validSlug(slug)&&!seen.has(slug))legacyRetired.push(slug)
+      seen.add(slug)
+    }
+  }
+  return legacyRetired.length?{...state,legacyRetired}:state
 }
 export function previousEntry(db,action,p) {
   const log=publicationList(db).filter(x=>!x.failed&&x.action===action)
@@ -203,7 +258,7 @@ export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false,reso
     if(!entry&&ifNeeded)return null
     if(entry?.pending&&entry.deploymentId)
       throw Error('上次部署仍待确认，请先在 Cloudflare 页点「重新核验」，无需重复发布。')
-    expectedPagesHost=pagesHost(entry?.url)
+    expectedPagesHost=pagesHost(resolved?.host)||pagesHost(entry?.url)
     if(!entry)throw Error(mismatch)
     legacy=!entry.accountId||!entry.slugs||!!entry.estimated
     target=p.project+' · '+expectedPagesHost
@@ -223,7 +278,9 @@ export function withdrawalPlan(db,action,p,{siteId,sshTarget,ifNeeded=false,reso
   if(action==='cfDeploy'&&(!expectedPagesHost||!p.accountId))throw Error(mismatch)
   if(!removed.length)throw Error('没有待撤下的网址。请先将对应文章移回草稿，或核对上次的发布目标。')
   const token=digest([siteId,db.rev,action,target,p,removed,entry?.time,resolved?.head])
-  return {target,removed,legacy,token,expectedGitHub,expectedPagesHost}
+  const prior=action==='sshPush'?previousSFTP(db,siteId,sshTarget):entry
+  return {target,removed,legacy,token,expectedGitHub,expectedPagesHost,
+    ...(action!=='ghPush'?{withdrawnURLs:rememberOrigins(prior,removed)}:{})}
 }
 
 export function publicationReview(db,action,p,{siteId,sshTarget,resolved,retire=false}){
