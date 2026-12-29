@@ -23,7 +23,7 @@ function mockPages(fs,log,cf,subdomain) {
     const key=options.method+' '+u.pathname.slice('/client/v4'.length)
     record({key})
     if (u.origin!=='https://api.cloudflare.com' || !u.pathname.startsWith('/client/v4/')) throw Error('Unexpected host')
-    if (key==='GET '+project) return reply({name:cf.project,subdomain,production_branch:'main'})
+    if (key==='GET '+project) return reply({name:cf.project,subdomain,production_branch:'main',canonical_deployment:{id:'test-deploy'}})
     if (key==='GET '+project+'/upload-token') return reply({jwt:'mock-upload-only'})
     if (key==='POST /pages/assets/check-missing') return reply(JSON.parse(options.body).hashes)
     if (key==='POST /pages/assets/upload') {

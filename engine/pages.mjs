@@ -26,3 +26,14 @@ export function pendingDeployment(db,c) {
   return (db.publishTargets||[]).find(r=>r.pending&&r.action==='cfDeploy'&&r.target===c.project&&
     r.accountId===c.accountId&&r.deploymentId===current.deploymentId) || current
 }
+// Pure JS shared by the web view and the native worker. Credentials and
+// key-file paths are intentionally not part of the destination identity.
+export function pendingTransfer(db,channel,c) {
+  if(!c||!['ghPush','sshPush'].includes(channel))return null
+  const text=x=>typeof x==='string'?x.trim():''
+  const git=channel==='ghPush'
+  const full=(text(c.owner)+'/'+text(c.repo)).toLowerCase()
+  const target=text(c.user)+'@'+text(c.host).toLowerCase()+':'+Number(c.port||22)+text(c.path).replace(/\/+$/,'')
+  return (db.publishTargets||[]).find(x=>x.action===channel&&x.pending&&x.jobId&&
+    (git?text(x.full).toLowerCase()===full&&x.branch===text(c.branch):x.target===target))||null
+}

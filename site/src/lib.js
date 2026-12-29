@@ -1,4 +1,5 @@
 import { validContact, mailtoHref } from './contact.mjs';
+import { readingStats } from './reading.mjs';
 import data from './data.json';
 
 const raw = data.site;
@@ -58,5 +59,5 @@ export const posts = articles.map(p => {
   const summary = p.summary?.trim() || (body.length > 96 ? [...body].slice(0,95).join('')+'…' : body);
   return {...p, summary, body, coverAlt:typeof p.coverAlt==='string'?p.coverAlt:'', title:p.title || '未命名文章',
     tags: Array.isArray(p.tags) ? p.tags : [], date:p.date || '',
-    minutes: Math.max(1,Math.ceil((body.match(/[a-z0-9]+|[^\s\x00-\x7F]/ig) || []).length/400))};
+    minutes: readingStats(body).minutes};
 }).sort((a,b) => b.date.localeCompare(a.date) || String(b.updated || '').localeCompare(String(a.updated || '')));

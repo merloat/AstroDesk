@@ -10,28 +10,36 @@ const location=(root,src)=>{
  if(typeof src!=='string'||!mediaRE.test(src))throw Error('素材路径无效，请重新体检。')
  return join(root,src)
 }
-function collectHistory(root,visit,deep=true){
+export function validSnapshot(row,id){
+ return row?.id===id&&typeof row.title==='string'&&typeof row.html==='string'&&row.html.length<=MAX_POST_HTML&&
+  (!row.cover||typeof row.cover==='string'&&mediaRE.test(row.cover))&&
+  (!row.slug||typeof row.slug==='string'&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(row.slug))&&
+  (row.tags===undefined||Array.isArray(row.tags)&&row.tags.every(tag=>typeof tag==='string'))
+}
+function collectHistory(root,visit,offset=0,limit=Infinity){
  const history=join(root,'history')
- let files=0,bytes=0,damagedHistory=0
- for(const entry of fs.readdirSync(history,{withFileTypes:true})){
+ let files=0,bytes=0,damagedHistory=0,checked=0
+ for(const entry of fs.readdirSync(history,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){
   if(!nameRE.test(entry.name)||!entry.isDirectory())continue
   const dir=join(history,entry.name)
-  for(const file of fs.readdirSync(dir)){
+  for(const file of fs.readdirSync(dir).sort()){
    if(!snapshotRE.test(file))continue
    const path=join(dir,file)
+   const read=files>=offset&&checked<limit
    files++
+   if(read)checked++
    try{
     const s=stat(path)
     if(!s?.isFile())throw Error()
     bytes+=s.size
-    if(!deep)continue
+    if(!read)continue
     const row=json(path)
-    if(row?.id!==entry.name||typeof row.title!=='string'||typeof row.html!=='string'||(row.cover&&!mediaRE.test(row.cover)))throw Error()
+    if(!validSnapshot(row,entry.name))throw Error()
     visit?.(row)
-   }catch{damagedHistory++}
+   }catch{if(read)damagedHistory++}
   }
  }
- return {files,bytes,damagedHistory:deep?damagedHistory:null}
+ return {files,bytes,damagedHistory,checked,checkedAt:now(),more:offset+checked<files}
 }
 
 export function rememberBackup(root,file){
@@ -41,7 +49,7 @@ export function rememberBackup(root,file){
   atomic(join(root,receipt),JSON.stringify(row))
  }catch{}
 }
-export function recoveryInfo(root,deep=false){
+export function recoveryInfo(root,deep=false,offset=0){
  let lastBackup=null
  try{
   const path=join(root,receipt)
@@ -51,7 +59,18 @@ export function recoveryInfo(root,deep=false){
     lastBackup={name:row.name,time:row.time,bytes:row.bytes,verified:true}
   }
  }catch{}
- return {...collectHistory(root,null,deep),lastBackup}
+ // Keep each scan bounded so it yields the library lock between pages.
+ const start=Number.isSafeInteger(offset)&&offset>0&&!deep?offset:0
+ return {...collectHistory(root,null,start,deep?Infinity:64),lastBackup}
+}
+
+export async function historyMedia(root,post){
+ const problems=[]
+ for(const name of mediaList({site:{},posts:[post]})){
+  const {status}=await imageState(root,name)
+  if(status!=='ok')problems.push({src:'/media/'+name,status})
+ }
+ return problems
 }
 
 export function writeDraftFile(path,content){
@@ -106,7 +125,13 @@ function usage(root,db,names){
  for(const name of names)entry('/media/'+name)
  if(db.site.avatar)entry(db.site.avatar).refs.push({title:'网站头像',role:'头像',status:'site'})
  for(const post of db.posts)mediaUse(db,post,(src,role)=>entry(src).refs.push({id:post.id,title:post.title,role,status:post.status}))
- const stats=collectHistory(root,post=>mediaUse(db,post,src=>{if(map.has(src))entry(src).history++}))
+ // A missing file may be referenced only by an old version. Start its row
+ // from the reference itself rather than from the current media directory.
+ const stats=collectHistory(root,post=>mediaUse(db,post,src=>{
+  const item=entry(src)
+  item.history++
+  if(!item.historyTitle)item.historyTitle=post.title||'未命名草稿'
+ }))
  return {map,stats}
 }
 
@@ -122,7 +147,7 @@ export async function mediaAudit(root,db){
   items.push({...row,...state})
  }
  items.sort((a,b)=>Number(a.status==='ok')-Number(b.status==='ok')||b.bytes-a.bytes)
- return {items,bytes,damagedHistory:stats.damagedHistory,rev:db.rev}
+ return {items,bytes,damagedHistory:stats.damagedHistory,checkedAt:stats.checkedAt,rev:db.rev}
 }
 
 const changed='素材已经变化，请重新体检。'

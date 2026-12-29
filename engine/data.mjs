@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import {randomUUID,createHash} from 'node:crypto';
 import clean from 'sanitize-html';
 import {MAX_POST_HTML,truncate} from './limits.mjs';
-import {normalizeLink,restoreLegacyLinks} from './link.mjs';
+import {normalizeStoredLink,restoreLegacyLinks} from './link.mjs';
 const {join}=path;
 const cut=(v,n=200)=>typeof v==='string'?truncate(v.trim(),n):'';
 const values=(v,list,def)=>list.includes(v)?v:def;
@@ -20,9 +21,9 @@ export function html(value) {
   const result=clean(input,{
     allowedTags:'p h1 h2 h3 h4 strong b em i s u del ul li ol blockquote pre code img a br hr mark'.split(' '),
     allowedAttributes:{a:['href','rel','title'],img:['src','alt','title'],ol:['start']},
-    allowedSchemes:['https','http','mailto'],allowProtocolRelative:false,
-    transformTags:{a:(tag,attrs)=>({tagName:'a',attribs:{href:normalizeLink(attrs.href),rel:'noopener noreferrer'}})},
-    exclusiveFilter:f=>f.tag==='img'&&!pic(f.attribs.src),
+    allowedSchemes:['https','http','mailto','tel'],allowProtocolRelative:false,
+    transformTags:{a:(tag,attrs)=>({tagName:'a',attribs:{href:normalizeStoredLink(attrs.href),rel:'noopener noreferrer'}})},
+    exclusiveFilter:f=>f.tag==='a'&&!f.attribs.href?'excludeTag':f.tag==='img'&&!pic(f.attribs.src),
   });
   if(result.length>MAX_POST_HTML)throw Error(tooLong);
   return result.toWellFormed();
@@ -91,7 +92,7 @@ function strictUTF8(bytes){
 export function json(file){return parseData(strictUTF8(fs.readFileSync(file)))}
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const text=x=>typeof x==='string';
-function validContent(site,posts){
+export function validContent(site,posts){
  return record(site)&&text(site.title)&&!!site.title.trim()&&
   ['subtitle','author','about','url','email','avatar','theme','accent','font'].every(k=>site[k]===undefined||text(site[k]))&&
   ['showTags','showDate'].every(k=>site[k]===undefined||typeof site[k]==='boolean')&&
@@ -273,6 +274,9 @@ export function recoverRestore(root){
   fs.mkdirSync(archive,{recursive:true,mode:0o700});
   // The receipt belongs to the previous library. Archive it only after the
   // commit, outside swaps, so interrupted pre-RC6 journals still roll back.
+  const auto=join(root,'auto-backup.json');
+  if(fs.lstatSync(auto,{throwIfNoEntry:false})?.isFile())
+   fs.renameSync(auto,join(archive,'auto-backup.json'));
   const receipt=join(root,manualBackupReceipt);
   if(fs.lstatSync(receipt,{throwIfNoEntry:false})?.isFile())
    fs.renameSync(receipt,join(archive,manualBackupReceipt));
@@ -289,8 +293,11 @@ export function recoverRestore(root){
 }
 
 async function readBackup(file,expected){
- const stat=typeof file==='string'&&file.endsWith('.json')&&fs.statSync(file,{throwIfNoEntry:false});
- if(!stat||!stat.isFile()||stat.size>maxBytes)throw Error('请选择不超过 300 MB 的星笺 JSON 备份。');
+ if(typeof file!=='string'||!/\.json$/i.test(file))throw Error('文件格式不对。请选择扩展名为 .json 的星笺整站备份。');
+ const stat=fs.statSync(file,{throwIfNoEntry:false});
+ if(!stat)throw Error('找不到备份文件。请检查文件位置或重新连接备份磁盘。');
+ if(!stat.isFile())throw Error('请选择单个 JSON 备份文件，不能选择文件夹。');
+ if(stat.size>maxBytes)throw Error('所选备份超过 300 MB 上限，请选择其他完整备份。');
  const bytes=fs.readFileSync(file),stamp=uid(bytes);
  checkSize(0,bytes.length);
  if(expected!==undefined&&expected!==stamp)throw Error('备份已变化，请重新选择并核对。');
@@ -306,6 +313,34 @@ export async function previewBackup(file){
  const {site,posts,media,mediaBytes,bytes,stamp,verified}=await readBackup(file);
  return {title:site.title,posts:posts.length,trash:posts.filter(o=>o.status==='trash').length,media:Object.keys(media).length,mediaBytes,bytes,stamp,verified};
 }
+// Rehearsal and real restores share the exact same staging and read-back path.
+// The scratch directory for a rehearsal is never registered as a workspace.
+function stageRestore(next,restored,media,newSpace){
+ fs.mkdirSync(next,{mode:0o700});
+ for(const name of ['history','media','preview'])fs.mkdirSync(join(next,name),{mode:0o700});
+ if(newSpace)fs.mkdirSync(join(next,'backups'),{mode:0o700});
+ for(const [name,base64] of Object.entries(media)){
+  const dest=join(next,'media',name),data=Buffer.from(base64,'base64');
+  fs.writeFileSync(dest,data,{flag:'wx',mode:0o600});
+  if(!fs.readFileSync(dest).equals(data))throw Error('还原后的素材回读不一致，已停止恢复。');
+ }
+ atomic(join(next,'api-settings.json'),JSON.stringify({enabled:false,baseURL:'',model:''}));
+ const dbPath=join(next,'studio.json');
+ atomic(dbPath,JSON.stringify(restored));
+ const checked=loadLibrary(dbPath);
+ if(JSON.stringify(checked)!==JSON.stringify(restored))throw Error('还原后的资料库回读不一致，已停止恢复。');
+ return checked;
+}
+export async function previewRestore(file,stamp){
+ if(!stamp)throw Error('请先选择并核对备份。');
+ const source=await readBackup(file,stamp);
+ const {site,posts,media}=source;
+ const stage=fs.mkdtempSync(join(tmpdir(),'AstroDesk-restore-check-'));
+ try{
+  const checked=stageRestore(join(stage,'trial'),{version:1,rev:0,site,posts,connections:connections(),publishLog:[]},media,true);
+  return {title:checked.site.title,posts:checked.posts.length,media:Object.keys(media).length,checkedAt:now()};
+ }finally{fs.rmSync(stage,{recursive:true,force:true})}
+}
 export async function restore(root,file,db,{stamp,newSpace=false}={}){
  const {site,posts,media}=await readBackup(file,stamp);
  const restored={version:1,rev:newSpace?0:db.rev+1,site,posts,connections:connections(),publishLog:[]};
@@ -314,22 +349,13 @@ export async function restore(root,file,db,{stamp,newSpace=false}={}){
  let safety;
  try{
   fs.mkdirSync(join(stage,'old'),{mode:0o700});
-  fs.mkdirSync(next,{mode:0o700});
-  for(const name of ['history','media','preview'])fs.mkdirSync(join(next,name),{mode:0o700});
-  for(const [name,base64] of Object.entries(media)){
-   const data=Buffer.from(base64,'base64');
-   fs.writeFileSync(join(next,'media',name),data,{flag:'wx',mode:0o600});
-  }
-  atomic(join(next,'api-settings.json'),JSON.stringify({enabled:false,baseURL:'',model:''}));
+  stageRestore(next,restored,media,newSpace);
   if(newSpace){
    const key=id(),dest=join(path.dirname(root),key);
-   fs.mkdirSync(join(next,'backups'),{mode:0o700});
-   atomic(join(next,'studio.json'),JSON.stringify({...restored,rev:0}));
    fs.renameSync(next,dest);
    try{fs.rmSync(stage,{recursive:true,force:true})}catch{}
    return {id:key,title:site.title};
   }
-  atomic(join(next,'studio.json'),JSON.stringify(restored));
   atomic(join(stage,'transaction.json'),JSON.stringify({id:id()}));
   try{safety=await backup(root,db,join(root,'backups'))}
   catch(e){

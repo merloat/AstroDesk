@@ -1,6 +1,9 @@
-import {projectAddress,publicationList,pendingDeployment} from './engine/pages.mjs';
+import {projectAddress,publicationList,pendingDeployment,pendingTransfer} from './engine/pages.mjs';
+import {mergeSettings} from './engine/merge.mjs';
 import {validContact} from './site/src/contact.mjs';
-import {normalizeLink} from './engine/link.mjs';
+import {normalizeLink,normalizeStoredLink} from './engine/link.mjs';
+import {trackPastedItems} from './engine/paste.mjs';
+import {readingStats} from './site/src/reading.mjs';
 import {MAX_POST_HTML,truncate} from './engine/limits.mjs';
 import releaseInfo from './package.json';
 import {enhancePicker,closePicker} from './picker.js';
@@ -48,21 +51,35 @@ const posts=()=>db.posts.filter(p=>p.status!=='trash');
 const ready=()=>db.posts.filter(p=>p.status==='ready');
 const pick=id=>db.posts.find(p=>p.id===id);
 let toastID,composing=false,closing=false;
-document.addEventListener('compositionstart',()=>{composing=true},true);
-document.addEventListener('compositionend',()=>{composing=false},true);
+document.addEventListener('compositionstart',()=>{
+ composing=true;
+ if(current){clearTimeout(saveTimer);updateEditStatus()}
+},true);
+document.addEventListener('compositionend',()=>{
+ composing=false;
+ // WebKit may commit or cancel the candidate after compositionend. Read
+ // the fields from the next save, never from the composing event.
+ if(current){
+  updateEditStatus();
+  if(dirty&&saveIssue!=='保存冲突'){
+   clearTimeout(saveTimer);
+   saveTimer=setTimeout(()=>savePost(false).catch(error),760)
+  }
+ }
+},true);
 function pauseEditing(){
  if(composing||editor?.view?.composing)throw Error('请先确认输入法中的文字，再切换或退出。');
  const shell=$('#shell'),previous=shell.inert;
  if(shell.contains(document.activeElement))document.activeElement.blur();
  shell.inert=true;
- return ()=>{shell.inert=previous};
+ return ()=>{shell.inert=previous||!!$('#overlay .modal')?.isConnected};
 }
 function toast(s,error=false){clearTimeout(toastID);const t=$('#toast');t.className='show '+(error?'error':'');t.innerHTML=ic(error?'TriangleAlert':'CheckCircle2',18)+'<span>'+esc(s)+'</span>';toastID=setTimeout(()=>{t.className=''},error?6800:3000)}
 function error(e){toast(e.message||String(e),true)}
 async function busy(message,f){if(preparing)throw Error('上一步还在进行。');preparing=true;html('#wait',`<div class="busy"><b class="spin"></b>${esc(message)}</div>`);try{return await f()}finally{html('#wait','');preparing=false}}
 function show(title,body,foot='',cls=''){closePicker();$('#shell').inert=true;html('#overlay',`<section role="dialog" aria-modal="true" aria-labelledby="dialogTitle" class="modal ${cls}"><div class="modalhead"><h2 id="dialogTitle">${esc(title)}</h2>${btn('close','','X','clear','关闭')}</div><div class="modalbody">${body}</div>${foot?'<footer>'+foot+'</footer>':''}</section>`)}
 let chosenBackup=null;
-function close(){chosenBackup=null;if($('.aiModal')){aiSession=null;aiSuggestion=null}closePicker();$('#shell').inert=false;html('#overlay','');mediaFor=''}
+function close(){chosenBackup=null;formReview=null;if($('.aiModal')){aiSession=null;aiSuggestion=null}closePicker();$('#shell').inert=false;html('#overlay','');mediaFor=''}
 let confirmResolve;
 function ask(title,msg,yes='确认',danger=false){
  return new Promise(resolve=>{confirmResolve=resolve;$('#overlay').inert=true;$('#shell').inert=true;html('#confirm',`<section role="alertdialog" aria-modal="true" aria-label="${esc(title)}" class="modal confirm"><div class="modalbody"><div class="bubble ${danger?'red':''}">${ic(danger?'TriangleAlert':'Info',24)}</div><h2>${esc(title)}</h2><p>${esc(msg)}</p></div><footer>${btn('no','取消')}${btn('yes',yes,'',danger?'danger':'primary')}</footer></section>`);$('#confirm button').focus()})
@@ -129,12 +146,13 @@ function newPost(o){const id=uid();return {...(o||{title:'',summary:'',html:'',t
 const formats=[
  ['undo','Undo2','撤销 ⌘Z'],['redo','Redo2','重做'],[],['h2','Heading2','大标题'],['h3','Heading3','小标题'],['bold','Bold','粗体 ⌘B'],['italic','Italic','斜体 ⌘I'],['strike','Strikethrough','删除线'],[],['bullet','List','项目列表'],['ordered','ListOrdered','有序列表'],['quote','Quote','引用'],['code','Code','代码块'],['rule','Minus','分割线'],[],['link','Link','添加链接 ⌘K'],['image','Picture','插入图片，选中图片后可编辑说明']];
 function editPost(post){
+ pasteReview=null;
  previousAI=null;previousCover=null;historySession=null;conflictSession=null;exportedDraft=null;versions=[];current={...post};dirty=false;saveIssue='';version=0;
  head('',`<small id="saved"></small>${btn('assist','AI 助手','Sparkles','aibtn')}${btn('save','','Save','clear','保存 ⌘S')}${btn('history','','History','clear','历史版本')}${btn('preview','预览','Eye')}<span id="readybutton"></span>${btn('editorMore','','Ellipsis','clear','更多操作')}`,btn('go:home','文章','ChevronLeft','clear')+'<i></i><span id="editorLabel"></span>');
  html('#body',`<div class="editing"><section class="paper">
  <div class="format">${formats.map(([a,i,t])=>a?btn('format:'+a,'',i,'clear',t):'<i></i>').join('')}<span class="spacer"></span>${btn('focus','','Maximize2','clear','专注模式')}${btn('panel','','PanelRight','clear','文章设置')}</div>
  <div class="scroll"><div class="page"><input class="title" id="postTitle" placeholder="文章标题" aria-label="文章标题" maxlength="160" value="${esc(post.title)}"><div id="composer"></div></div></div>
- <div class="editorfoot"><span id="count"></span><span class="spacer"></span>${btn('shareCard','分享卡片','ScreenShare','clear')}${btn('panel','文章设置','SlidersHorizontal','clear')}</div></section>
+ <div class="editorfoot"><span id="count"></span><span id="pasteSummary" aria-live="polite"></span><span class="spacer"></span>${btn('shareCard','分享卡片','ScreenShare','clear')}${btn('panel','文章设置','SlidersHorizontal','clear')}</div></section>
  <aside id="panel"><div class="row"><h3>文章设置</h3><span class="spacer"></span>${btn('panel','','X','clear','收起设置')}</div>
  <div class="field"><span>封面图</span><div id="postCover"></div></div><div id="coverDesc" class="${post.cover?'':'hide'}">${input('coverAlt','封面说明',post.coverAlt||'','向看不见图片的读者描述画面','','maxlength="240"')}</div>
  ${area('summary','文章摘要',post.summary,'留空时自动摘取正文','maxlength="500" rows="3"')}
@@ -151,11 +169,14 @@ function editPost(post){
  editorMedia=known;
  editorMediaReady=call('listMedia').then(rows=>{for(const row of rows)known.add(row.src)}).catch(()=>{});
  let skippedImages=0;
- editor=new Editor({element:$('#composer'),extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false,autolink:true,defaultProtocol:'https'}}),Image.configure({allowBase64:false}),Placeholder.configure({placeholder:'从这里开始写作…'})],content:post.html,
+ const link={openOnClick:false,linkOnPaste:false,autolink:true,defaultProtocol:'https',
+  isAllowedUri:value=>!!normalizeStoredLink(value),
+  shouldAutoLink:value=>/^https?:\/\//i.test(value)&&!!normalizeStoredLink(value)};
+ editor=new Editor({element:$('#composer'),extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link}),Image.configure({allowBase64:false}),Placeholder.configure({placeholder:'从这里开始写作…'})],content:post.html,
   editorProps:{attributes:{lang:'zh-CN','aria-label':'正文',spellcheck:'false'},
    transformPastedHTML(source){
     const result=clipboardHTML(source,known);
-    skippedImages=result.skipped;
+    skippedImages=result.rows?.length?result:result.skipped;
     return result.content
    },
    handlePaste(view,event,slice){
@@ -168,9 +189,12 @@ function editPost(post){
      view.posAtCoords({left:event.clientX,top:event.clientY})?.pos)
    }},
   onDestroy(){
-   if(editorMedia===known){historySession=null;conflictSession=null;exportedDraft=null;versions=[];previousCover=null;editorMedia=null}
+   if(editorMedia===known){historySession=null;conflictSession=null;exportedDraft=null;versions=[];previousCover=null;editorMedia=null;pasteReview=null}
   },
-  onUpdate:()=>{changed();countWords()},onTransaction:()=>queueMicrotask(formatActive)});
+  onUpdate:()=>{changed();countWords()},onTransaction:({transaction})=>{
+   if(pasteReview?.instance===editor&&transaction.docChanged)trackPastedItems(pasteReview,transaction);
+   queueMicrotask(formatActive)
+  }});
  editor.state.doc.descendants(node=>{if(node.type.name==='image')known.add(node.attrs.src)});
  $$('.format button').forEach(b=>b.onmousedown=e=>e.preventDefault());
  $$('.editing input,.editing textarea').forEach(el=>el.oninput=changed);
@@ -195,7 +219,11 @@ function updateTagHint(){
  hint.classList.toggle('redtext',over);
  hint.textContent=over?'标签超限，只会保存前 16 个，每个最多 36 字。':'最多 16 个，每个 36 字，用逗号分开';
 }
-function countWords(){if(!editor)return;const n=editor.getText().replace(/\s/g,'').length;html('#count',n+' 字　约 '+Math.max(1,Math.ceil(n/400))+' 分钟读完')}
+function countWords(){
+ if(!editor)return;
+ const {count,minutes}=readingStats(editor.getText({blockSeparator:' '}));
+ html('#count',count+' 字词　约 '+minutes+' 分钟读完')
+}
 let previousCover=null;
 function setCover(src,undo=false){
  if(!current||!editor||current.cover===src)return;
@@ -238,7 +266,7 @@ function updateEditStatus(){
  if(!current)return;
  const ready=current.status==='ready';
  html('#saved',saveIssue==='保存冲突'?btn('resolveConflict','处理冲突','TriangleAlert','link redtext'):
-  saveIssue?esc(saveIssue)+' '+btn('rescue','导出全文','FileDown','link'):esc(savePending?'保存中…':dirty?'等待保存':val('slug')!==current.slug?'网址待确认':pick(current.id)?'已存到本机':'自动保存'));
+  saveIssue?esc(saveIssue)+' '+btn('rescue','导出全文','FileDown','link'):esc(composing?'等待选字':savePending?'保存中…':dirty?'等待保存':val('slug')!==current.slug?'网址待确认':pick(current.id)?'已存到本机':'自动保存'));
  html('#editorLabel',`<span class="badge ${current.status}">${labels[current.status]}</span>`);
  // A slug blur can run between pointer-down and click. Keep the button
  // mounted unless the action actually changes.
@@ -255,7 +283,8 @@ function changed(){
  dirty=true;version++;clearTimeout(saveTimer);
  // Retrying a known stale revision cannot succeed, and repeatedly hides the recovery button.
  if(saveIssue==='保存冲突'){updateEditStatus();return}
- saveIssue='';updateEditStatus();saveTimer=setTimeout(()=>savePost(false).catch(error),760)
+ saveIssue='';updateEditStatus();
+ if(!composing)saveTimer=setTimeout(()=>savePost(false).catch(error),760)
 }
 function slugHint(message,warning=false){
  const hint=$('#slug').nextElementSibling;
@@ -286,14 +315,18 @@ function formPost(){
 }
 async function savePost(manual=false,ensure=false,requestedStatus){
  if(!current)return;
- if(manual){
-  if(composing||editor?.view?.composing)throw Error('请先确认输入法中的文字，再保存。');
-  commitSlug()
+ const waitForIME=()=>{
+  if(!composing&&!editor?.view?.composing)return false;
+  if(manual||ensure)throw Error('请先确认输入法中的文字，再保存。');
+  return true
  }
+ if(waitForIME())return;
+ if(manual)commitSlug();
  const instance=editor,id=current.id;
  clearTimeout(saveTimer);
  while(savePending)await savePending;
  if(instance!==editor||current?.id!==id||editor?.isDestroyed)return;
+ if(waitForIME())return;
  if(!dirty&&!manual&&!ensure)return;
  if(!dirty&&pick(current.id)&&!manual)return;
  const data=formPost(),v=version;
@@ -351,7 +384,7 @@ async function resolveConflict(){
  <div class="hist"><div><small>资料库中的版本${fresh?' · '+esc(fmt(fresh.updated)):''}</small>${snippet(fresh)}</div></div>
  ${hint('另存会新建草稿，保留资料库中的版本，不更改线上内容。也可导出全文，核对后重新载入。','ShieldCheck')}
  ${canReload?btn('reloadExported','已核对导出文件，重新载入','RefreshCw','link'):''}`,
- btn('close','继续编辑','','clear')+btn('rescue','导出全文','FileDown')+btn('conflictCopy','另存为冲突副本','Copy','primary'),'conflictReview');
+ btn('discardDraftConflict','放弃本次修改','','clear redtext')+btn('close','继续编辑','','clear')+btn('rescue','导出全文','FileDown')+btn('conflictCopy','另存为冲突副本','Copy','primary'),'conflictReview');
  conflictSession={...session,rev:latest.rev,modal:$('.conflictReview')}
 }
 async function useRecoveredVersion(latest,id){
@@ -361,6 +394,17 @@ async function useRecoveredVersion(latest,id){
  }
  clearTimeout(saveTimer);db=latest;dirty=false;saveIssue='';
  await go(post?'edit':'home',post)
+}
+async function discardDraftConflict(){
+ const s=conflictSession;
+ const valid=()=>sameDraft(s)&&s.modal&&s.modal===$('.conflictReview')&&saveIssue==='保存冲突';
+ if(!valid())throw Error('文章有变化，请重新核对冲突。');
+ if(!await ask('放弃本窗口的修改？','未保存的文字将丢失，资料库中已保存的版本不变。需要保留两份时请取消并另存副本。','放弃并载入',true))return;
+ if(!valid())throw Error('文章有变化，请重新核对冲突。');
+ const latest=await busy('正在核对资料库版本…',()=>call('load'));
+ if(!valid()||s.rev!==latest.rev)throw Error('资料库又有变化，请重新核对后再决定。');
+ await useRecoveredVersion(latest,s.id);
+ toast('已放弃本窗口的修改，资料库内容保持不变。')
 }
 async function conflictCopy(){
  const s=conflictSession;
@@ -419,7 +463,9 @@ async function readVersionPage(session,offset){
 function renderHistory(session){
  const stats=session.stats;
  const nav=stats?`<small>${stats.files} 份快照 · ${size(stats.bytes)}</small><span class="spacer"></span>${stats.files?btn('archiveHistory','归档','FileArchive','clear'):''}${session.offset?btn('historyPage:prev','上页','ChevronLeft'):''}${session.more?btn('historyPage:next','下页','ChevronRight'):''}`:'';
- show('历史版本',versions.length?`<small>第 ${session.offset+1} 至 ${session.offset+versions.length} 个旧版本 · 最新在前</small>`+versions.map((o,i)=>`<div class="hist"><div><b>${esc(o.title||'未命名')}</b><small>${fmt(o.updated)}</small><p>${esc(truncate(readText(o.html),80))}</p></div>${btn('compareVersion:'+i,'对比','','subtle')}${btn('version:'+i,'恢复')}</div>`).join(''):stats?.unreadable?empty('历史快照暂时无法读取','请先归档原始文件，保留整站备份。','','TriangleAlert'):empty('还没有旧版本','编辑时会定期保留历史。手动保存可创建还原点。','','History'),nav,'versionHistory');
+ const status=stats?.checkedAt&&stats.files?'<small>'+esc(fmt(stats.checkedAt))+' · 已检查这篇文章的 '+stats.files+' 份快照</small>':'';
+ const alert=stats?.damagedHistory?'<p class="redtext">'+stats.damagedHistory+' 份快照无法读取，已保留原件。可归档后检查，其余版本可以继续使用。</p>':'';
+ show('历史版本',status+alert+(versions.length?`<small>第 ${session.offset+1} 至 ${session.offset+versions.length} 个旧版本 · 最新在前</small>`+versions.map((o,i)=>`<div class="hist"><div><b>${esc(o.title||'未命名')}</b><small>${fmt(o.updated)}</small><p>${esc(truncate(readText(o.html),80))}</p></div>${btn('compareVersion:'+i,'对比','','subtle')}${btn('version:'+i,'恢复')}</div>`).join(''):stats?.unreadable?empty('历史快照暂时无法读取','请先归档原始文件，保留整站备份。','','TriangleAlert'):empty('还没有旧版本','编辑时会定期保留历史。手动保存可创建还原点。','','History')),nav,'versionHistory');
  session.modal=$('.versionHistory')
 }
 async function exportVersions(){
@@ -464,16 +510,31 @@ function compareVersion(index){
  btn('historyList','返回列表','ChevronLeft','clear')+'<span class="spacer"></span>'+btn('version:'+index,'恢复这个版本','RotateCcw','primary'),'versionHistory comparing');
  session.modal=$('.versionHistory')
 }
-async function restoreVersion(index){
+async function restoreVersion(index,textOnly=false){
  const session=historySession,entry=versions[index];
  const valid=()=>isHistoryCurrent(session)&&!dirty&&!savePending&&session.modal&&session.modal===$('.versionHistory')&&
   entry?.id===session.id&&entry===versions[index];
  if(!valid())throw Error('文章已变化，请重新打开历史版本。');
+ const withImages=!!entry.cover||/<img\b/i.test(entry.html);
+ if(textOnly&&session.missingEntry!==entry)throw Error('请先核对缺少的图片。');
+ if(withImages&&!textOnly){
+  const failed=await busy('正在检查这个版本的图片…',()=>call('historyMedia',{id:session.id,rev:session.rev,post:entry}));
+  if(!valid())return;
+  if(failed.length){
+   session.missingEntry=entry;
+   const rows=failed.map(item=>'<p class="path">'+(item.status==='missing'?'缺失':'无法使用')+' · '+esc(item.src.slice(7))+'</p>').join('');
+   show('有 '+failed.length+' 张图片需要找回',hint('先到素材体检选择原图。也可以只恢复文字和排版，封面与正文图片都不会写入草稿。','TriangleAlert')+
+    rows+'<p>已保存的当前文章和历史快照都会保留。修复图片后，请重新打开历史版本。</p>',
+    btn('historyList','取消')+btn('versionText:'+index,'只恢复文字','FileText')+btn('historyRepair','找原图','Picture','primary'),'versionHistory');
+   session.modal=$('.versionHistory');
+   return
+  }
+ }
  const name=current.title||'未命名草稿';
- if(!await ask('恢复这个版本？','《'+name+'》将恢复为 '+fmt(entry.updated)+' 的版本并存为草稿。当前内容会保留在历史里，文章网址不变。','恢复版本'))return;
+ if(!await ask(textOnly?'只恢复文字和排版？':'恢复这个版本？','《'+name+'》将恢复为 '+fmt(entry.updated)+' 的版本并存为草稿。'+(textOnly?'不包含封面和正文图片。':'')+'当前内容会保留在历史里，文章网址不变。',textOnly?'只恢复文字':'恢复版本'))return;
  if(!valid())throw Error('文章已变化，请重新打开历史版本。');
  const post={...entry,status:'draft',slug:current.slug};
- const saved=await busy('正在恢复文章…',()=>call('savePost',{post,manual:true,rev:session.rev}));
+ const saved=await busy('正在恢复文章…',()=>call('savePost',{post,manual:true,rev:session.rev,...(withImages?{historyRestore:true,textOnly}:{})}));
  if(!valid())return;
  db=saved;historySession=null;
  await go('edit',pick(session.id));toast('已恢复历史版本')
@@ -494,10 +555,10 @@ async function mediaList(where){
 }
 async function media(){head('素材库',btn('mediaAudit','素材体检','ShieldCheck')+btn('import','导入图片','Plus','primary'));html('#body',`<div class="content">${section('本地图片','导入后自动压缩并移除拍摄位置等元数据，原图保持不变。支持 GIF 和 WebP 动图，最多 300 帧，合计不超过 4800 万像素。只有引用的图片会随站点发布。')}<div id="mediaList"></div></div>`);await mediaList('#mediaList')}
 let checkedMedia=null;
-async function mediaAudit(){
+async function mediaAudit(filter='all'){
  const result=await busy('正在核对素材、引用和历史版本…',()=>call('mediaAudit',{rev:db.rev}));
- checkedMedia={...result,space:workspaceID,filter:'all'};
- renderMediaAudit('all');
+ checkedMedia={...result,space:workspaceID,filter};
+ renderMediaAudit(filter);
 }
 function renderMediaAudit(arg){
  const model=checkedMedia;
@@ -519,7 +580,7 @@ function renderMediaAudit(arg){
   const thumb=ok?'<img src="'+esc(m.src)+'" alt="" loading="lazy">':ic('TriangleAlert',21);
   const title=sample?'内置插画 '+m.src[12]:m.src.slice(7);
   const locations=m.refs.map(o=>o.status==='site'?'网站头像':(labels[o.status]||'文章')+' · 《'+(o.title||'未命名草稿')+'》 · '+o.role);
-  const where=locations.length?locations[0]+(locations.length>1?' 等 '+locations.length+' 处':''):'当前无引用';
+  const where=locations.length?locations[0]+(locations.length>1?' 等 '+locations.length+' 处':''):m.history?'仅见于《'+m.historyTitle+'》等历史记录':'当前无引用';
   const history=m.history?' · '+m.history+' 个历史版本':'';
   const refs=locations.length>1?'<details><summary>'+esc(where+history)+'</summary>'+locations.map(x=>'<small>'+esc(x)+'</small>').join('')+'</details>':'<small>'+esc(where+history)+'</small>';
   const warning=ok?'':'<em>'+status[m.status]+'</em>';
@@ -583,35 +644,130 @@ function useImage(src){
  else if(target==='body'){editor.chain().focus().setImage({src,alt:''}).run()}
  else show('素材预览',`<img class="fullimg" src="${esc(src)}">`,btn('close','完成'),'picker');
 }
-async function importImages(){
- const paths=await call('pickImages');if(!paths?.length)return;
- const imported=await busy('正在为博客优化图片…',async()=>{const a=[];for(const path of paths)a.push(await call('importImage',{path}));return a});
- if(mediaFor&&imported.length===1)useImage(imported[0]);else await mediaList(mediaFor?'#pickList':'#mediaList');
- toast('已导入 '+imported.length+' 张图片')
+// A retry belongs to its original picker/library. Closing it or switching
+// sites releases the selected paths without writing them into the database.
+const mediaRetries=new WeakMap();
+async function importImages(retry=false){
+ const where=mediaFor?'#pickList':'#mediaList',host=$(where),space=workspaceID;
+ if(!host)return;
+ const same=()=>host===$(where)&&space===workspaceID;
+ const paths=retry?mediaRetries.get(host):await call('pickImages');
+ if(!same()||!paths?.length)return;
+ const rows=await busy('正在为博客优化图片…',async()=>{
+  const seen=new Set((await call('listMedia')).map(row=>row.src));
+  const results=[];
+  for(const path of paths){
+   if(!same())break;
+   try{
+    const src=await call('importImage',{path});
+    results.push({path,src,status:seen.has(src)?'已存在':'新增'});
+    seen.add(src)
+   }catch(e){results.push({path,status:'失败',message:e.message||'请检查原图'})}
+  }
+  for(const path of paths.slice(results.length))results.push({path,status:'未处理'});
+  if(same())await mediaList(where);
+  return results
+ });
+ if(!same())return;
+ const failed=rows.filter(r=>r.status==='失败');
+ mediaRetries.delete(host);
+ if(failed.length)mediaRetries.set(host,failed.map(r=>r.path));
+ const summary=['新增','已存在','失败','未处理'].map(status=>status+' '+rows.filter(r=>r.status===status).length).join('　');
+ if(!retry&&mediaFor&&rows.length===1&&rows[0].src)useImage(rows[0].src);
+ else {
+  const listing=rows.map((r,i)=>'<div class="hist"><div><b>'+esc((i+1)+' · '+r.path.split('/').pop())+'</b>'+(r.message?'<p>'+esc(r.message)+'</p>':'')+'</div><small>'+r.status+'</small></div>').join('');
+  const again=failed.length?btn('retryImages','仅重试失败项','RefreshCw','link'):'';
+  host.insertAdjacentHTML('afterbegin','<div class="hint"><details style="min-width:0;flex:1" '+(failed.length?'open':'')+'><summary>'+summary+'</summary>'+listing+'</details>'+again+'</div>')
+ }
+ toast(summary,!!failed.length)
 }
-let editorMedia,editorMediaReady;
+let editorMedia,editorMediaReady,pasteReview=null;
 function clipboardImage(raw,known){
  const src=(raw||'').replace(/^astrodesk:\/\/app(?=\/media\/)/,'');
  return /^\/media\/(?:[a-f0-9]{28}|scene[123])\.(?:webp|png|jpg)$/.test(src)&&known.has(src)?src:''
 }
 function clipboardHTML(source,known){
- if(!/<(?:img|source)\b/i.test(source))return {content:source,skipped:0};
+ if(!/<(?:img|source|a)\b/i.test(source))return {content:source,skipped:0};
  // Template contents are inert. Never attach a clipboard image with its
  // original URL or srcset to the active document.
  const template=document.createElement('template');template.innerHTML=source;
- let skipped=0;
+ let skipped=0,total=0,issues=0;
+ const rows=[];
+ function note(row){
+  total++;if(row.check)issues++;
+  if(rows.length<120)rows.push(row)
+ }
+ for(const anchor of template.content.querySelectorAll('a[href]')){
+  const raw=anchor.getAttribute('href').trim(),href=normalizeStoredLink(raw);
+  const text=anchor.textContent.replace(/\s+/g,' ').trim();
+  const relative=!href&&!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(raw);
+  const unsupported=relative?'相对地址，已保留文字':'不支持此地址，已保留文字';
+  note({text,href,check:!href,status:href?'已保留链接':unsupported,
+   address:href||(!relative?'':raw.slice(0,240))});
+  // Preserve the words, but never leave an empty anchor in the editor or
+  // let the browser resolve a file path against the app's custom scheme.
+  if(!href){anchor.removeAttribute('href');continue}
+  for(const attr of anchor.getAttributeNames())if(!['href','data-pm-slice'].includes(attr))anchor.removeAttribute(attr);
+  anchor.setAttribute('href',href)
+ }
  for(const item of template.content.querySelectorAll('source'))item.remove();
  for(const img of template.content.querySelectorAll('img')){
   const src=clipboardImage(img.getAttribute('src'),known);
+  note({image:true,src,check:!src,text:(img.getAttribute('alt')||'图片').slice(0,120),
+   status:src?'已保留图片':'不在本站素材库，已跳过'});
   if(!src){img.remove();skipped++;continue}
   for(const attr of img.getAttributeNames())if(!['alt','title','data-pm-slice'].includes(attr))img.removeAttribute(attr);
   img.setAttribute('src',src)
  }
- return {content:template.innerHTML,skipped}
+ return {content:template.innerHTML,skipped,rows,total,issues}
+}
+function reviewPaste(result){
+ const {rows,total,issues}=result;
+ const record=pasteReview={rows,total,instance:editor,pending:true};
+ html('#pasteSummary',btn('pasteReview','粘贴结果 · '+total,issues?'TriangleAlert':'ClipboardCheck','link'));
+ queueMicrotask(()=>{
+  if(pasteReview!==record)return;
+  record.pending=false;
+  if(issues)toast('已保留文字，'+issues+' 项需核对。点底部「粘贴结果」查看或修正。',true)
+ })
+}
+function showPasteReview(){
+ const report=pasteReview;
+ if(!report||report.instance!==editor||editor.isDestroyed)return;
+ const listing=report.rows.map((row,i)=>{
+  const status='<small class="'+(row.check?'redtext':'')+'">'+esc(row.status)+'</small>';
+  const address=row.address?'<p>'+esc(truncate(row.address,180))+'</p>':'';
+  const locate=row.range?btn('pasteLocate:'+i,'定位','','clear'):'';
+  const edit=row.range&&!row.image?btn('pasteEdit:'+i,row.href?'改链接':'补链接','Link','link'):'';
+  const keep=row.check&&!row.image?btn('pasteKeep:'+i,'只留文字','','clear'):'';
+  const image=row.image&&row.check?btn('pasteImage','选择本地图片','Picture','link'):'';
+  return '<div class="hist"><div>'+status+'<b>'+esc(truncate(row.text,90)||'未命名链接')+'</b>'+address+
+   (row.message?'<p>'+esc(row.message)+'</p>':'')+'<div class="row">'+locate+edit+keep+image+'</div></div></div>'
+ }).join('');
+ const more=report.total>report.rows.length?'<p>已列出前 '+report.rows.length+' 项，超出部分请在正文中检查。</p>':'';
+ const retry=report.rows.some(row=>row.file)?btn('retryPasteImages','仅重试失败图片','RefreshCw','link'):'';
+ show('本次粘贴 · '+report.total+' 项',hint('仅在本机检查，未访问外部地址。补链接时可选择本站文章。重复或已修改的文字请在正文中手动确认。')+listing+more,
+  retry+btn('close','继续写作','','primary'),'pasteReview')
+}
+function actOnPaste(action,index){
+ const row=pasteReview?.rows[index];
+ if(!row||pasteReview.instance!==editor||editor.isDestroyed||!$('.pasteReview'))return;
+ if(action==='pasteKeep'){
+  if(row.href||row.image)return;
+  row.check=false;row.status='仅保留文字';return showPasteReview()
+ }
+ if(!row.range)throw Error('选区已变化，请在正文中重新选择。');
+ close();
+ if(row.image)editor.commands.setNodeSelection(row.range.from);
+ else editor.commands.setTextSelection(row.range);
+ if(action==='pasteEdit')return format('link');
+ editor.chain().focus().scrollIntoView().run()
 }
 function insertClipboard(data,slice,skipped,dropAt){
+ const report=skipped?.rows?skipped:null;
+ if(report)skipped=report.skipped;
  const images=Array.from(data?.files||[]).filter(f=>f.type.startsWith('image/'));
- if(!images.length&&!skipped)return false;
+ if(!images.length&&!skipped&&!report)return false;
  let hasImage=false;
  slice?.content.descendants(node=>{if(node.type.name==='image')hasImage=true});
  const hasText=!!slice?.content.textBetween(0,slice.content.size).trim();
@@ -626,29 +782,39 @@ function insertClipboard(data,slice,skipped,dropAt){
   }
   addFiles(images,position).catch(error);return true
  }
- if(skipped)toast('有 '+skipped+' 张图片不在本站素材库，已跳过。请从 Mac 导入后再插入。',true);
+ if(report)reviewPaste(report);
+ else if(skipped)toast('有 '+skipped+' 张图片不在本站素材库，已跳过。请从 Mac 导入后再插入。',true);
  else if(images.length&&!hasImage)toast('已保留粘贴的文字，请单独插入图片。',true);
  // An image-only unsupported paste must not replace the current selection.
  return !hasText&&!hasImage
 }
-async function addFiles(files,position){
- if(files.some(f=>f.size>24000000))throw Error('请粘贴每张不超过 24 MB 的图片。');
- const active=editor,v=version;
+async function addFiles(files,position,libraryOnly=false){
+ const active=editor,v=version,rows=[];
  const nodes=await busy('正在插入图片…',async()=>{
   const result=[];
   for(const f of files){
-   const data=await new Promise((resolve,reject)=>{
-    const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);
-    reader.onerror=()=>reject(Error('无法读取图片，请通过素材库导入。'));reader.readAsDataURL(f)
-   });
-   const src=await call('importImage',{data});
-   if(editor!==active)return [];
-   editorMedia.add(src);
-   result.push({type:'image',attrs:{src,alt:''}})
+   if(editor!==active||active?.isDestroyed)return [];
+   const text=f.name||'图片 '+(rows.length+1);
+   try{
+    if(f.size>24000000)throw Error('超过 24 MB，请通过素材库导入。');
+    const data=await new Promise((resolve,reject)=>{
+     const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);
+     reader.onerror=reader.onabort=()=>reject(Error('无法读取图片，请通过素材库导入。'));reader.readAsDataURL(f)
+    });
+    if(editor!==active||active?.isDestroyed)return [];
+    const src=await call('importImage',{data});
+    if(editor!==active||active?.isDestroyed)return [];
+    rows.push({image:true,text,src,status:editorMedia.has(src)?'素材已存在':'已导入素材库'});
+    editorMedia.add(src);
+    result.push({type:'image',attrs:{src,alt:''}})
+   }catch(e){rows.push({image:true,text,check:true,file:f,message:e.message,status:'导入失败'})}
   }
   return result
  });
  if(editor!==active||active?.isDestroyed)return;
+ if(active.view)reviewPaste({rows,total:rows.length,issues:rows.length-nodes.length});
+ if(!nodes.length)return;
+ if(libraryOnly){toast('成功的图片已放入素材库，请选择插入位置。');return}
  if(version!==v)throw Error('文章已变化，图片已放入素材库，请重新选择插入位置。');
  const chain=active.chain().focus();
  if(position===undefined)chain.insertContent(nodes).run();
@@ -675,7 +841,41 @@ function watchSettings(){$$('#body input,#body textarea,#body select').forEach(e
 // An explicit save, navigation and a publish request can share one write.
 // Compare both form reads against the same base: Swift may reorder object
 // keys on the return trip, and the worker may normalise a URL or title.
-let formPending=null;
+let formPending=null,formReview=null;
+async function reviewSettings(action,base,read){
+ const scope=action==='saveSite'?'site':service(),space=workspaceID,tab=connTab;
+ const latest=await call('load');
+ if(db!==base||space!==workspaceID||tab!==connTab)throw Error('页面已变化，请重新检查设置。');
+ const slice=x=>scope==='site'?x.site:x.connections[scope];
+ const {changes,result}=mergeSettings(scope,slice(base),slice(read(base)),slice(latest));
+ const names={title:'博客名称',author:'作者',subtitle:'一句话介绍',about:'关于我',email:'联系邮箱',url:'网站地址',avatar:'头像',theme:'博客主题',accent:'强调色',font:'字体',showTags:'显示标签',showDate:'显示日期',owner:'仓库所有者',repo:'仓库名',branch:'分支',accountId:'账户',project:'项目',domain:'域名',zoneId:'区域',host:'主机',port:'端口',user:'用户名',path:'网站目录',keyPath:'密钥文件位置',fingerprint:'主机指纹'};
+ const value=(k,v)=>esc(typeof v==='boolean'?(v?'开启':'关闭'):k==='theme'?themes[v]?.[0]||v:v||'未填写');
+ const fields=changes.map(({key,disk,mine,overlap})=>`<section><b>${esc(names[key])}${overlap?' · 两边都有修改':''}</b>
+  <div class="two"><div><small>资料库中</small><p>${value(key,disk)}</p></div><div><small>本窗口</small><p>${value(key,mine)}</p></div></div></section>`).join('');
+ formReview={action,base,scope,latest,space,page,tab,result,changes,read};
+ show('处理设置冲突',`<p>「${esc(latest.site.title)}」刚刚有了新版本。${changes.length?'核对下面的差异，只有列出的字段会用本窗口的值。':'当前表单与最新版没有待合并的差异。'}</p><div class="formDiff">${fields}</div>${hint('其他设置和文章沿用资料库最新版。不会写入访问令牌，也不会自动发布。','ShieldCheck')}`,
+ btn('close','继续编辑','','clear')+(changes.length?btn('formDiscard','放弃本次修改','','redtext'):'')+btn('formKeep',changes.length?'保留我的修改':'载入最新版','Check','primary'),'formReview');
+}
+async function settleSettings(keep){
+ const s=formReview;
+ if(!s||s.base!==db||page!==s.page||connTab!==s.tab||workspaceID!==s.space||!$('.formReview'))throw Error('页面已变化，请重新保存。');
+ if(!keep&&!await ask('放弃本次修改？','当前表单会重新载入资料库中的值。','放弃并载入',true))return;
+ try{
+  db=await busy('正在核对最新设置…',async()=>{
+   if(!keep||!s.changes.length)return call('load');
+   const payload=s.scope==='site'?{site:s.result}:{connections:{...s.latest.connections,[s.scope]:s.result}};
+   return call(s.action,{...payload,rev:s.latest.rev});
+  });
+ }catch(e){
+  if(!/资料已由另一个窗口更新/.test(e.message))throw e;
+  await reviewSettings(s.action,s.base,s.read);throw Error('有新的修改，请再次核对。');
+ }
+ if(['gh','cf'].some(k=>Object.keys(db.connections[k]).some(f=>db.connections[k][f]!==s.base.connections[k][f])))ephemeral={gh:'',cf:''};
+ formReview=null;settingDirty=false;connDirty=false;close();sidebar();
+ if(page==='publish'){cfURL='';repos=[];projects=[];publishedMessage={};publish()}
+ else if(page==='themes')themePage();else settings();
+ toast(keep&&s.changes.length?'已合并修改，其他字段保持最新。':'已载入最新设置。');
+}
 async function saveForm(action,read){
  if(formPending)return formPending;
  const site=action==='saveSite';
@@ -683,7 +883,12 @@ async function saveForm(action,read){
  formPending=(async()=>{
   for(;;){
    const base=db,sent=read(base);
-   db=await call(action,{...sent,rev:base.rev});
+   try{db=await call(action,{...sent,rev:base.rev})}
+   catch(e){
+    if(!/资料已由另一个窗口更新/.test(e.message))throw e;
+    await reviewSettings(action,base,read);
+    throw Error('设置有新版本，请在对比窗口选择要保留的修改。')
+   }
    if(JSON.stringify(read(base))===JSON.stringify(sent))break;
   }
   if(site){settingDirty=false;sidebar()}else connDirty=false;
@@ -722,7 +927,7 @@ function syncThemes(){
 const pagesURL={cf:'https://dash.cloudflare.com/profile/api-tokens',gh:'https://github.com/settings/personal-access-tokens/new',cfHelp:'https://developers.cloudflare.com/pages/configuration/custom-domains/',ghHelp:'https://docs.github.com/zh/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens',cfPanel:'https://dash.cloudflare.com/',ghPanel:'https://github.com/new',astro:'https://docs.astro.build/zh-cn/getting-started/'};
 const tabTitles={cf:'Cloudflare',gh:'GitHub',ssh:'服务器',domain:'自定义域名',log:'发布记录'};
 let repos=[];
-const ops={ghList:'获取仓库列表',ghTest:'测试连接',ghCreate:'创建私有仓库',ghPush:'同步到 GitHub',cfTest:'连接并获取项目',cfCreate:'创建项目',cfDeploy:'发布到 Cloudflare',cfVerify:'重新核验',cfReconcile:'确认当前部署',cfDomain:'绑定域名',cfDNS:'添加 CNAME',cfCheck:'检查状态',sshTest:'测试连接',sshPush:'上传到服务器'};
+const ops={ghList:'获取仓库列表',ghVerify:'重新核验 GitHub',sshVerify:'重新核验服务器',ghTest:'测试连接',ghCreate:'创建私有仓库',ghPush:'同步到 GitHub',cfTest:'连接并获取项目',cfCreate:'创建项目',cfDeploy:'发布到 Cloudflare',cfVerify:'重新核验',cfReconcile:'确认当前部署',cfDomain:'绑定域名',cfDNS:'添加 CNAME',cfCheck:'检查状态',sshTest:'测试连接',sshPush:'上传到服务器'};
 const service=()=>connTab==='domain'?'cf':connTab;
 const services=(a,icon,primary=false)=>btn('remote:'+a,ops[a],icon,primary?'primary':'');
 const divider=()=>'<div class="divider"></div>';
@@ -753,20 +958,30 @@ function publicationHistory(){
 }
 function publicationRow(l){
  const current=db.connections.cf;
- const selected=l.action==='cfDeploy'&&l.target===current.project&&l.accountId===current.accountId;
- const active=l.pending&&l.deploymentId&&selected;
- const status=l.superseded?'已被替代':l.failed?'未上线':l.reconcile?'需核对':l.pending?'待确认':
-  l.estimated?'待补清单':l.reconciled?'已核验':l.action==='cfDeploy'?'已上线':l.action==='ghPush'?'源码已同步':'已上传';
+ const tab={ghPush:'gh',sshPush:'ssh',cfDeploy:'cf'}[l.action];
+ const selected=tab==='cf'?l.target===current.project&&l.accountId===current.accountId:
+  !!l.jobId&&pendingTransfer(db,l.action,db.connections[tab])?.jobId===l.jobId;
+ const active=l.pending&&tab;
+ const status=l.superseded?'已被替代':l.failed?'未上线':l.reconcile?'需核对':l.pending?'待核验':l.partial?'部分上传':
+  l.estimated?'待补清单':tab==='gh'?'源码已同步':tab==='cf'?(l.checkedAt||l.reconciled?'正式部署已核验':'部署已完成'):l.checkedAt?'服务器文件已核验':'已上传';
  const details=[l.accountId&&'账户　'+l.accountId,l.deploymentId&&'部署　'+l.deploymentId,
-  l.commit&&'提交　'+l.commit,l.superseded&&'当前部署　'+l.superseded,l.url,l.checkedAt&&'核验于 '+fmt(l.checkedAt),
-  l.estimated&&'部署已有变化，以下仅为本机历史网址。',l.pending&&!selected&&'切回对应 Cloudflare 账户与项目即可重新核验。'].filter(Boolean);
+  l.commit&&'提交　'+l.commit,l.superseded&&(tab==='gh'?'当前提交　':'当前部署　')+l.superseded,l.url,l.checkedAt&&'核验于 '+fmt(l.checkedAt),
+  l.estimated&&'部署已有变化，以下仅为本机历史网址。',l.pending&&!selected&&'先在对应连接中切回此目标，再重新核验。',
+  l.progress&&'核验 '+l.progress.matched+' / '+l.progress.total+' 个文件 · 缺少 '+l.progress.missing+' · 内容变化 '+l.progress.changed,
+  l.unrecognized?.length&&'来源待确认，已保留 '+l.unrecognized.join('、')].filter(Boolean);
  const addresses=(rows,title)=>Array.isArray(rows)&&rows.length?`<p><b>${title} · ${rows.length}</b>${rows.map(slug=>'<small>/posts/'+esc(slug)+'/</small>').join('')}</p>`:'';
+ let origin='';
+ try{
+  const home=new URL(l.siteURL||(tab==='cf'?l.url:''));
+  if(/^https?:$/.test(home.protocol)&&!home.username&&!home.password)origin=home.origin
+ }catch{}
+ const retired=Array.isArray(l.withdrawn)&&!l.pending&&!l.failed&&!l.superseded&&tab!=='gh'&&origin?l.withdrawn.filter(s=>/^[a-z0-9-]+$/.test(s)).map(s=>btn('verifyOld:'+encodeURIComponent(origin+'/posts/'+s+'/'),'复查 /posts/'+s+'/','ExternalLink','link')).join(''):'';
  const info=details.map(d=>'<small>'+esc(d)+'</small>').join('')+
-  addresses(l.slugs,l.estimated?'可能涉及的旧地址':'本次清单')+addresses(l.withdrawn,l.pending||l.failed?'计划撤下':'撤下地址')+addresses(l.changes?.retained,'仍可访问');
- const go=active?btn('tab:cf','去核验','RefreshCw','link'):l.url&&/^https:\/\//.test(l.url)?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink','link'):'';
+  addresses(l.slugs,l.estimated?'可能涉及的旧地址':'本次清单')+addresses(l.withdrawn,l.pending||l.failed?'计划撤下':'撤下地址')+addresses(l.changes?.retained,'仍可访问')+retired;
+ const go=active?btn('tab:'+tab,selected?'去核验':'切回目标','RefreshCw','link'):l.url&&/^https:\/\//.test(l.url)?btn('visit:'+encodeURIComponent(l.url),'查看','ExternalLink','link'):'';
  const channel={ghPush:'GitHub',cfDeploy:'Cloudflare Pages',sshPush:'SFTP'}[l.action]||'网站';
  const counts=l.changes?['新增 '+l.changes.added.length,'更新 '+l.changes.updated.length,'撤下 '+l.changes.removed.length].join('　'):(l.ids?.length||0)+' 篇';
- return `<article class="pubRecord"><div class="row"><span class="badge ${l.failed||l.pending||l.estimated?'draft':'ready'}">${status}</span><b>${channel}</b><span class="spacer"></span>${go}</div>
+ return `<article class="pubRecord"><div class="row"><span class="badge ${l.failed||l.pending||l.estimated||l.partial?'draft':'ready'}">${status}</span><b>${channel}</b><span class="spacer"></span>${go}</div>
  <strong>${esc(l.target)}</strong>
  <small>${fmt(l.time)}　${l.estimated?'清单待核对':counts}</small>
  ${info?'<details><summary>目标与网址清单</summary>'+info+'</details>':''}</article>`
@@ -776,7 +991,7 @@ function publicationCenter(){
  if(!items.length)return pane('发布记录',empty('还没有发布记录','首次提交后，这里会列出目标、时间、上线状态和网址清单。','','History'),'History')
  const pending=items.filter(l=>l.pending),done=items.filter(l=>!l.pending);
  const group=(rows,label)=>rows.length?`<section class="pubGroup"><small>${label} · ${rows.length}</small>${rows.map(publicationRow).join('')}</section>`:'';
- return pane('发布记录',group(pending,'需要核验')+group(done,'近期提交与各目标最后记录'),'History','仅显示本机收到的提交回执。同步源码或上传文件后，还需到站点核对上线结果。')
+ return pane('发布记录',group(pending,'需要核验')+group(done,'近期提交与各目标最后记录'),'History','按发布目标保留提交、部署和中断记录。源码同步和文件上传完成后，还需核对网站是否已更新。')
 }
 function renderConnection(){
  const k=service(),v=db.connections[k],t=connTab;
@@ -815,8 +1030,16 @@ function renderConnection(){
   buttons=services('sshTest','RefreshCw')+services('sshPush','Upload',true);
  }
  const channel=gh?'ghPush':cf?'cfDeploy':t==='ssh'?'sshPush':'';
- if(channel&&ready().length&&!(cf&&pendingDeployment(db,v)))links+=btn('remote:'+channel,'查看发布差异','ArrowLeftRight','link');
- if(channel&&((channel==='sshPush'&&db.sftpState)||publicationList(db).some(e=>e.action===channel&&!e.failed&&e.ids?.length))){
+ const waiting=pendingTransfer(db,channel,v);
+ if(gh||t==='ssh'){
+  const verify=gh?'ghVerify':'sshVerify';
+  if(waiting){
+   fields+=`<div class="pubAlert"><b>上次传输还需核验</b><small>${esc(waiting.target)}　·　${fmt(waiting.time)}</small><p>远端可能已经收到部分或全部内容。请先只读核验，再决定是否重新发布或撤下。</p></div>`;
+   buttons=services(verify,'RefreshCw',true);
+  }else if(publicationList(db).some(e=>e.pending&&e.action===channel))links+=btn('tab:log','其他目标待核验','History','link')
+ }
+ if(channel&&!waiting&&ready().length&&!(cf&&pendingDeployment(db,v)))links+=btn('remote:'+channel,'查看发布差异','ArrowLeftRight','link');
+ if(channel&&!waiting&&((channel==='sshPush'&&db.sftpState)||publicationList(db).some(e=>e.action===channel&&!e.failed&&(e.ids?.length||e.slugs?.length)))){
   links+=btn('retire:'+channel,'核对待撤下的文章','ArchiveRestore','link')
  }
  const msg=publishedMessage[t];
@@ -883,6 +1106,7 @@ function publicationChanges(review){
 }
 function targetChanges(review){
  if(review.changedHost)return '正式地址已从 '+review.changedHost+' 变为 '+review.resolved.host+'。请确认当前项目归属，原站地址可能继续保留。';
+ if(review.changedDeployment&&!review.resolved?.current)return '未能读取正式部署编号，请先在 Pages 控制台核对后再继续。';
  if(review.changedDeployment)return '正式部署已变化，当前编号为 '+review.resolved.current+'。这里只能对照本机上次清单，请先核对其他人修改的内容。';
  if(review.estimated)return '当前部署没有完整的本机记录。下方撤下范围按已知历史估算，其他线上内容也可能被覆盖。';
  return ''
@@ -893,7 +1117,7 @@ function showPublicationReview(action,review,approve){
   cf?'账户 '+db.connections.cf.accountId+(remoteInfo.branch?'　·　'+remoteInfo.branch:''):'服务器目录 · 未连接远端';
  const source=gh?'源码包含文章日期、标签和更新记录，即使网站隐藏这些字段。公开仓库中的源码和历史可被所有人查看。':
    cf?'将替换正式站点。部署完成后可在发布记录核验上线状态。':'仅上传当前网站和确认撤下的页面，其他旧文件不会自动移除。';
- const prior=review.priorTime?'对照 '+fmt(review.priorTime)+' 的本机清单':review.wasPublished?'对照本机保存的历史网址':'首次在本机记录该目标，现有远端内容未计入差异。';
+ const prior=review.recovered?'已根据 GitHub 最新提交重新核对受管文章，以下为更新后的差异。':review.priorTime?'对照 '+fmt(review.priorTime)+' 的本机清单':review.wasPublished?'对照本机保存的历史网址':'首次在本机记录该目标，现有远端内容未计入差异。';
  const style=review.siteChanged===true?'　站点资料或外观有变化，可能影响每个页面。':'';
  const changes=publicationChanges(review);
  show('发布差异',`<div class="pubTarget"><small>${esc(visibility)}</small><b>${esc(review.target)}</b></div>
@@ -954,6 +1178,8 @@ async function remote(action,retire=false,reviewed=null){
  if(k!=='ssh'&&!ephemeral[k]&&!tokens[k])throw Error('请先填写访问令牌，或从本机钥匙串中读取。');
  if(sendSite&&!ready().length&&!retire)throw Error('还没有可发布的文章。如需撤下最后一篇，请选择「核对待撤下的文章」。');
  const notes={
+  ghVerify:`将只读查询 ${p.owner}/${p.repo} 的提交和托管源码，并更新本机记录。不会推送更改。`,
+  sshVerify:`将只读核对 ${p.user}@${p.host} 的 ${p.path} 中上次传输的文件，并更新本机记录。不会上传或删除。`,
   ghCreate:`将在 ${p.owner||'当前账号'} 创建私有空仓库 ${p.repo||'（未填）'}。不上传文章。`,
   ghPush:`将提交到 ${p.owner||'当前账号'}/${p.repo} 的 ${p.branch||'默认'} 分支。公开仓库中的源码可被所有人看到。旧版托管文件将更新或从最新提交移除，历史保留。若已配置自动部署，也可能触发上线。`,
   cfCreate:`将在账户 ${p.accountId} 中创建直接上传项目 ${p.project}，不上传文章。`,
@@ -1033,6 +1259,7 @@ function reviewBackup(path,info){
  show('恢复到哪里？',`<h3>${esc(info.title)}</h3><p>${info.posts} 篇文章（含最近删除 ${info.trash} 篇） · ${info.media} 张图片</p>
  ${info.bytes?hint((info.verified?'完整性和图片检查通过':'旧版备份未附完整性校验值，请核对正文和图片')+' · '+size(info.bytes),info.verified?'CheckCircle2':'Info'):''}
  ${hint(db?'建议恢复到新站点。当前站点「'+db.site.title+'」将保留，可以随时切回。':'原资料库将保留。此次只会在新站点中恢复。','ShieldCheck')}
+ <div class="row">${btn('trialRestore','试恢复','ArchiveRestore','subtle')}<small id="trialResult" aria-live="polite">在临时目录验证，完成后移除临时副本。</small></div>
  <p>备份不含连接信息、密钥和发布记录。恢复后请核对文章及图片，线上网站不会改变。</p>`,
  (db?btn('restoreHere','替换当前站点','','link redtext'):'')+btn('close','取消')+btn('restoreNew','恢复到新站点','Plus','primary'));
 }
@@ -1041,6 +1268,60 @@ function rescueList(){
  if(!linked.length)return '';
  const row=({entry,post})=>'<div class="hist"><div><b>'+esc(post.title||'未命名草稿')+'</b><small>'+(entry.origin==='conflict'?'保存冲突副本':'应急文件恢复')+'　'+esc(fmt(post.updated))+'</small></div>'+btn('edit:'+post.id,'继续写','PenLine')+'</div>';
  return pane('最近找回的草稿',linked.slice(0,3).map(row).join('')+(linked.length>3?'<details><summary>再显示 '+(linked.length-3)+' 篇</summary>'+linked.slice(3).map(row).join('')+'</details>':''),'FileText')
+}
+let backupTicker,backupRunning=false;
+function scheduleBackup(){
+ clearInterval(backupTicker);
+ async function tick(){
+  if(!db||backupRunning||closing||preparing||moving||dirty||composing||savePending||formPending)return;
+  const space=workspaceID;
+  backupRunning=true;
+  try{
+   const result=await call('autoTick');
+   if(space!==workspaceID)return;
+   if(result.issue)toast('自动备份暂停。'+result.issue,true);
+   if(page==='backup')paintAutomatic(result);
+  }catch{if(space===workspaceID)toast('自动备份暂不可用，请打开恢复中心检查。',true)}
+  finally{backupRunning=false}
+ }
+ backupTicker=setInterval(tick,30*60*1000);
+ tick();
+}
+function paintAutomatic(c){
+ if(!$('#autoStatus'))return;
+ const status=c.issue?hint(c.issue,'TriangleAlert'):c.enabled?hint('上次写入并回读成功 · '+fmt(c.when)+' · '+c.count+' 份'+(c.limit?'，达到 '+c.limit+' 份时暂停':'，全部保留'),'ShieldCheck'):'';
+ const info=c.enabled?`<p class="path">${esc(c.dir)}</p>${status}`:'<p>每天在本机留一份有变化的整站备份。默认关闭，备份文件不会自动删除。</p>';
+ html('#autoStatus',info+`<div class="row wrap autoActions">${c.enabled?btn('autoNow','立即备份','Download')+btn('autoCheck','核对上次备份','ShieldCheck','link'):''}${btn('autoSet',c.enabled?'更改位置与规则':'设置自动备份','FolderOpen',c.enabled?'link':'')}${c.enabled?btn('autoOff','关闭','', 'link redtext'):''}</div>`)
+}
+async function configureAuto(){
+ const space=workspaceID;
+ const dir=await call('pickFolder');
+ if(!dir||workspaceID!==space||page!=='backup')return;
+ const limit=Number(val('backupLimit'));
+ const b=await call('backupSize');
+ if(!await ask('开启并立即写入备份？',dir+'\n\n会在这里新建专属文件夹。每份预计 '+size(b.estimatedBytes)+'，'+(limit?'存满 '+limit+' 份后暂停。':'全部保留，请定期检查磁盘空间。')+'仅在打开此站点时检查，距离上次备份至少 24 小时且内容有变化才写入。备份含草稿和图片，未加密。请避开公开或同步目录。','开启并备份'))return;
+ if(workspaceID!==space||page!=='backup')return;
+ const c=await busy('正在创建和核对备份…',()=>call('autoEnable',{dir,limit,confirmed:true,rev:db.rev}));
+ close();paintAutomatic(c);toast('已开启，第一份备份已通过回读检查。');
+}
+async function autoAction(key){
+ if(key==='autoSet'){
+  show('自动备份',`<p>仅对「${esc(db.site.title)}」生效。打开此站点时和使用期间每半小时检查一次。仅在内容有变化且距上次备份满一天时写入。</p>
+  ${label('保留方式','<select id="backupLimit"><option value="3">满 3 份暂停</option><option value="7" selected>满 7 份暂停</option><option value="14">满 14 份暂停</option><option value="0">全部保留</option></select>')}
+  ${hint('更换位置会新建备份目录，旧文件保持原样。建议使用有足够空间的独立磁盘。')}`,btn('close','取消')+btn('autoChoose','选择备份位置','FolderOpen','primary'));
+  enhancePicker($('#backupLimit'));return;
+ }
+ if(key==='autoChoose')return configureAuto();
+ if(key==='autoOff'&&!await ask('关闭自动备份？','已有文件全部保留。','关闭自动备份'))return;
+ if(key==='autoCheck'){
+  const c=await call('autoInfo');
+  if(!c?.last)throw Error('还没有可以核验的备份。');
+  const info=await busy('正在核验上次备份…',()=>call('previewBackup',{path:c.last}));
+  return reviewBackup(c.last,info)
+ }
+ const c=await busy('正在处理备份…',()=>call(key==='autoOff'?'autoDisable':'autoNow'));
+ paintAutomatic(c);
+ if(c.written)toast('已写入并核对新备份。')
 }
 async function backups(){
  head('恢复中心',btn('openData','打开数据文件夹','FolderOpen'));
@@ -1052,11 +1333,14 @@ async function backups(){
  ['mediaAudit','素材体检','查找损坏图片和闲置素材','ShieldCheck']
  ].map(([key,t,sub,icon])=>`<button data-do="${key}"><div class="roundIcon">${ic(icon,21)}</div><b>${t}</b><small>${sub}</small>${ic('ChevronRight',16)}</button>`).join('')}</div>
  ${rescueList()}
+ ${pane('自动备份','<div id="autoStatus" aria-live="polite"></div>','Clock3')}
  ${pane('备份容量','<div id="backupUsage" aria-live="polite"></div>','Database','保存文章、最近删除、示例、图片和博客设置。先检查缺图与损坏的图片，再写入备份。未加密的 JSON 不含令牌、连接配置或历史版本。')}
  ${pane('找回文章',btn('go:trash','最近删除','Trash2')+' '+btn('go:home','查看文章','NotebookPen'),'History','点编辑器上方的历史图标，对比、恢复或归档此前的版本。发生冲突时，可在编辑器里另存副本，双方稿件都会保留。')}
  ${pane('导出网站',btn('export','导出源码和静态网页','FileArchive'),'FileArchive','生成独立 Astro 工程和可直接上线的 dist 文件夹。示例与草稿不导出。单篇文章可在文章列表的更多菜单中导出 Markdown。')}
  ${hint('数据保存在 Mac 的「资源库 / Application Support / AstroDesk2」中。建议将备份另存到独立磁盘，妥善保管。','HardDrive')}</div>`)
  try{
+  const autoEl=$('#autoStatus');
+  call('autoInfo').then(r=>{if(autoEl===$('#autoStatus'))paintAutomatic(r)}).catch(()=>{if(autoEl===$('#autoStatus'))paintAutomatic({enabled:false})});
   await recoveryInfo();if(page!=='backup')return;
   const b=await call('backupSize');
   const used=Math.max(b.mediaBytes/b.maxMediaBytes,b.estimatedBytes/b.maxBytes);
@@ -1099,8 +1383,23 @@ async function lessonPreview(){
 }
 function lessonDone(){
  if(!lesson||lesson.space!==workspaceID)return;
- show('完成第一次建站',`<div class="learnArt"><b>网站已在本机生成</b><p>接下来可以继续写，或选择上线方式。</p></div><p>将《${esc(lesson.title)}》另存为「${esc(db.site.title)}」的独立草稿。练习主题和名称不会应用到当前站点。</p>
- <div class="learnPaths">${[['cf','Cloud','没有服务器','用 Cloudflare Pages 发布网站'],['gh','FileArchive','想保存源码','在 GitHub 同步 Astro 工程'],['ssh','Server','已经有主机','将网页上传到自己的服务器']].map(([k,i,t,d])=>`<button data-do="learnPath:${k}">${ic(i,20)}<span><b>${t}</b><small>${d}</small></span>${ic('ChevronRight',15)}</button>`).join('')}</div><small>上方选项只打开当前站点的发布设置，练习文不会加入清单。请先另存想保留的草稿。</small>`,btn('learn:three','返回修改','ChevronLeft','clear')+'<span class="spacer"></span>'+btn('learnDiscard','结束练习')+btn('learnSave','另存为草稿','FilePlus','primary'),'learning')
+ show('完成第一次建站',`<div class="learnArt"><b>网站已在本机生成</b><p>接下来可以继续写，或选择上线方式。</p></div><p>转为新站会保留「${esc(lesson.blog)}」的名称、作者、主题与第一篇草稿。若只想把文章留在「${esc(db.site.title)}」，选「另存为草稿」。</p>
+ <div class="learnPaths">${[['cf','Cloud','没有服务器','用 Cloudflare Pages 发布网站'],['gh','FileArchive','想保存源码','在 GitHub 同步 Astro 工程'],['ssh','Server','已经有主机','将网页上传到自己的服务器']].map(([k,i,t,d])=>`<button data-do="learnPath:${k}">${ic(i,20)}<span><b>${t}</b><small>${d}</small></span>${ic('ChevronRight',15)}</button>`).join('')}</div><small>上方选项只打开当前站点的发布设置，练习文不会加入清单。请先另存想保留的草稿。</small>`,btn('learn:three','返回修改','ChevronLeft','clear')+'<span class="spacer"></span>'+btn('learnDiscard','结束练习')+btn('learnSave','另存为草稿','FilePlus')+btn('learnSite','转为新站','Globe','primary'),'learning')
+}
+async function convertLesson(){
+ const entry=lesson;
+ if(!entry||entry.space!==workspaceID)return;
+ if(!await ask('把练习转为新站？','将在本机创建「'+entry.blog+'」，使用「'+themes[entry.theme][0]+'」主题并保存《'+entry.title+'》为草稿。原站不变，不复制连接或密钥，不会自动上线。','创建并打开'))return;
+ if(entry!==lesson||entry.space!==workspaceID)return;
+ const result=await busy('正在保存新站点和第一篇草稿…',()=>call('workspaceCreate',{confirmed:true,practice:entry}));
+ lesson=null;
+ try{await switchSpace(result.id)}
+ catch{throw Error('新站点已经创建，请从左上角「我的站点」打开。')}
+ const post=posts().find(p=>p.status==='draft');
+ show('新站点已就绪',`<div class="learnArt"><b>${esc(db.site.title)}</b><p>${esc(db.site.author)} · ${esc(themes[db.site.theme][0])} · 仅在本机</p></div>
+ <p>先打开草稿，用编辑器的「预览网站」查看效果。满意后备份，再将文章设为可发布并选择发布方式。发布后到「发布记录」核对网址。</p>
+ <div class="row wrap">${btn('go:backup','备份新站','Database')}${btn('go:publish','选择发布方式','CloudUpload')}${btn('learnLog','查看发布记录','History')}</div>`,
+ btn('close','稍后再说')+(post?btn('edit:'+post.id,'打开第一篇草稿','PenLine','primary'):''),'learning');
 }
 async function saveLesson(){
  if(!lesson||lesson.space!==workspaceID)return;
@@ -1152,12 +1451,40 @@ async function importRescue(){
 async function recoveryInfo(){
  const bind=$('#recoveryInfo');
  if(!bind)return;
+ const marker=Symbol(),rev=db.rev;
+ bind.scan=marker;
+ const active=()=>bind===$('#recoveryInfo')&&bind.scan===marker;
+ bind.innerHTML='<small>正在读取备份记录，历史快照尚未检查…</small>';
  try{
-  const r=await call('recoveryInfo',{rev:db.rev});
-  if(bind!==$('#recoveryInfo'))return;
+  const r=await call('recoveryInfo',{rev});
+  if(!active())return;
   const last=r.lastBackup;
-  bind.innerHTML=`<div class="safetyPanel"><div class="roundIcon">${ic(last?'ShieldCheck':'Database',21)}</div><div><b>${last?'上次备份通过回读检查':'尚无本版备份记录'}</b><small>${last?esc(fmt(last.time)+' · '+last.name+' · '+size(last.bytes)):'建议先将整站备份另存到独立磁盘。'}</small></div>${btn('backup',last?'再次备份':'检查并备份','Download','primary')}</div><div class="historySize"><span>历史快照　<b>${r.files} 份</b>　${size(r.bytes)}</span><span>${r.damagedHistory?'发现 '+r.damagedHistory+' 份无法读取的快照':'在文章编辑器中查看并对比旧版本'}</span></div>`
- }catch{if(bind===$('#recoveryInfo'))bind.innerHTML=hint('暂时无法读取本机备份记录。请保留资料库副本。','TriangleAlert')+btn('backup','检查并备份','Download','primary')}
+  bind.innerHTML=`<div class="safetyPanel"><div class="roundIcon">${ic(last?'ShieldCheck':'Database',21)}</div><div><b>${last?'上次备份通过回读检查':'尚无本版备份记录'}</b><small>${last?esc(fmt(last.time)+' · '+last.name+' · '+size(last.bytes)):'建议先将整站备份另存到独立磁盘。'}</small></div>${btn('backup',last?'再次备份':'检查并备份','Download','primary')}</div><div class="historySize"><span>历史快照　<b>${r.files} 份</b>　${size(r.bytes)}</span><span id="historyScan"></span></div>`;
+  const label=bind.querySelector('#historyScan');
+  const progress=(checked,damagedHistory,time,more)=>{
+   const damage=damagedHistory?' · '+damagedHistory+' 份无法读取':'';
+   label.classList.toggle('redtext',damagedHistory>0);
+   label.textContent=more?'已检查 '+checked+' / '+r.files+damage:
+    r.files?fmt(time)+' · 已检查全部快照'+(damage||'，均可读取'):'在文章编辑器中查看并对比旧版本'
+  };
+  progress(r.checked,r.damagedHistory,r.checkedAt,r.more);
+  if(!r.more)return;
+  // Let the capacity panel, navigation and saves run between batches.
+  const next=async(offset,damaged)=>{
+   if(!active())return;
+   try{
+    const batch=await call('recoveryInfo',{rev,offset});
+    if(!active())return;
+    if(!batch.checked||batch.files!==r.files||batch.bytes!==r.bytes)throw Error();
+    offset+=batch.checked;damaged+=batch.damagedHistory;
+    progress(offset,damaged,batch.checkedAt,batch.more);
+    if(batch.more)setTimeout(()=>next(offset,damaged),50)
+   }catch{
+    if(active())label.textContent='检查中断，已检查 '+offset+' 份，发现 '+damaged+' 份异常。请重新进入恢复中心检查。'
+   }
+  };
+  setTimeout(()=>next(r.checked,r.damagedHistory),50)
+ }catch{if(active())bind.innerHTML=hint('暂时无法读取本机备份记录。请保留资料库副本。','TriangleAlert')+btn('backup','检查并备份','Download','primary')}
 }
 
 
@@ -1178,6 +1505,7 @@ async function flush(){
  if(page==='edit'){
   while(dirty||savePending){
    if(!current||editor?.isDestroyed)throw Error('文章尚未保存，请返回编辑器再试。');
+   if(composing||editor?.view?.composing)throw Error('请先确认输入法中的文字，再切换或退出。');
    await savePost(false);
   }
  }
@@ -1217,18 +1545,22 @@ async function action(a,el){
  const i=a.indexOf(':'),key=i<0?a:a.slice(0,i),arg=i<0?'':a.slice(i+1);
  if(preparing||closing||moving)return;
  if(confirmResolve){if(key==='yes'||key==='no')respond(key==='yes');return}
- if(!db&&!['restore','restoreNew','close','openData','space','retryLoad'].includes(key))return;
+ if(!db&&!['restore','restoreNew','trialRestore','close','openData','space','retryLoad'].includes(key))return;
  switch(key){
   case 'retryLoad':return busy('正在重新打开资料库…',()=>start().catch(rescuePage));
 
+ case 'formKeep':case 'formDiscard':return settleSettings(key==='formKeep');
  case 'learn':return learn(arg||(lesson?.edited?'three':'one'));
  case 'learnTheme':if(Object.hasOwn(themes,arg)&&lesson){lesson.theme=arg;learn('two')}return;
  case 'learnPreview':return lessonPreview();
+ case 'learnLog':connTab='log';return go('publish');
  case 'learnDone':return lessonDone();
  case 'learnPath':if(['cf','ssh','gh'].includes(arg)){connTab=arg;return go('publish')}return;
  case 'learnDiscard':
   if(lesson?.edited&&!await ask('放弃这篇练习文章？','结束后无法找回未另存的练习文字。','放弃并结束',true))return;
   lesson=null;close();return;
+ case 'autoChoose':case 'autoSet':case 'autoOff':case 'autoCheck':case 'autoNow':return autoAction(key);
+ case 'learnSite':return convertLesson();
  case 'learnSave':return saveLesson();
  case 'updates':return updatePanel();
  case 'saveUpdates':{
@@ -1271,10 +1603,20 @@ async function action(a,el){
   case 'save':if(page==='edit')await savePost(true);else if(page==='ai')return saveAI();else if(page==='publish'){await saveConn();if(ephemeral[service()]){toast('连接配置已保存。令牌仅本次有效，点「存入钥匙串」可长期保留。');return}}else if(page==='settings'||page==='themes')await saveSettings();else return;toast('已保存到本机');return;
   case 'toggleReady':return toggleReady();
   case 'format':return format(arg);
+  case 'pasteReview':return showPasteReview();
+  case 'pasteLocate':case 'pasteEdit':case 'pasteKeep':return actOnPaste(key,arg);
+  case 'pasteImage':close();return choose('body');
+  case 'retryPasteImages':{
+   if(pasteReview?.instance!==editor||!$('.pasteReview'))return;
+   const files=pasteReview.rows.map(r=>r.file).filter(Boolean);
+   if(!files.length)return;
+   close();return addFiles(files,undefined,true)
+  }
   case 'unlink':close();editor.chain().focus().extendMarkRange('link').unsetLink().run();return;
   case 'applyLink':{
    const link=normalizeLink(val('linkURL'));
-   if(!link)throw Error('请填写完整网址或邮箱链接。站内文章可从列表选择，或填写以 / 开头的路径，例如 /posts/first-post/。');
+   if(!link)throw Error('请填写网址、mailto: 邮箱、tel: 电话、# 锚点或以 / 开头的站内路径，也可直接选择本站文章。');
+   if(!normalizeStoredLink(val('linkURL'))&&!await ask('将按外部网址插入',link+'\n\n如果是文档路径，请改为以 / 开头的站内路径或选择本站文章。','插入外部网址'))return;
    const field=$('#linkText'),text=field.value.trim()||link;
    const keepSelection=!editor.state.selection.empty&&field.value===field.defaultValue;
    close();
@@ -1285,6 +1627,7 @@ async function action(a,el){
   case 'panel':if(document.body.classList.contains('zen')){document.body.classList.remove('zen');$('#panel').classList.remove('hide')}else $('#panel').classList.toggle('hide');return;
   case 'focus':document.body.classList.toggle('zen');el.innerHTML=ic(document.body.classList.contains('zen')?'Minimize2':'Maximize2');return;
   case 'resolveConflict':return resolveConflict();
+  case 'discardDraftConflict':return discardDraftConflict();
   case 'conflictCopy':return conflictCopy();
   case 'reloadExported':return reloadExported();
   case 'rescue':{
@@ -1297,12 +1640,15 @@ async function action(a,el){
   case 'compareVersion':return compareVersion(Number(arg));
   case 'historyList':if(isHistoryCurrent(historySession)&&historySession.modal===$('.versionHistory'))renderHistory(historySession);return;
   case 'version':return restoreVersion(Number(arg));
+  case 'versionText':return restoreVersion(Number(arg),true);
+  case 'historyRepair':return mediaAudit('problem');
   case 'pick':return choose(arg);
   case 'clearCover':return setCover('');
   case 'undoCover':if(previousCover)setCover(previousCover.src,true);return;
   case 'noavatar':avatar='';renderAvatar();settingDirty=true;return;
   case 'asset':return useImage(library[Number(arg)].src);
   case 'import':return importImages();
+  case 'retryImages':return importImages(true);
   case 'preview':return preview(arg);case 'production':return preview('',true);
   case 'previewHome':case 'previewPost':$('iframe').src='astrodesk://preview'+(key==='previewHome'?'/':previewPath)+'?v='+Date.now();return;
   case 'device':$('.frame').classList.toggle('mobile',arg==='phone');$$('.previewbar .seg button').forEach(b=>b.classList.toggle('active',b===el));return;
@@ -1310,6 +1656,12 @@ async function action(a,el){
   case 'color':case 'font':appearance[key==='font'?'font':'accent']=arg;settingDirty=true;syncThemes();return;
   case 'tab':await flush();connTab=arg;publish();return;
   case 'web':return call('openURL',{url:pagesURL[arg]});
+  case 'verifyOld':{
+   const target=new URL(decodeURIComponent(arg));
+   if(!/^https?:$/.test(target.protocol)||target.username||target.password||!/^\/posts\/[a-z0-9-]+\/$/.test(target.pathname))return;
+   const url=target.href;
+   if(await ask('用浏览器复查旧网址？',url+'\\n\\n将访问发布记录中的地址。请先核对域名。请查看是否仍能读到原文。','打开网址'))return call('openURL',{url});
+   return}
   case 'visit':return call('openURL',{url:decodeURIComponent(arg)});
   case 'remote':
    if(arg==='cfReconcile')return reconcilePages();
@@ -1336,11 +1688,22 @@ async function action(a,el){
    const file=await call('pickBackup');if(!file)return;
    const info=await busy('正在核对备份与图片…',()=>call('previewBackup',{path:file,rev:db?.rev}));
    return reviewBackup(file,info)}
+  case 'trialRestore':{
+   const request=chosenBackup,label=$('#trialResult');
+   if(!request||!label)throw Error('请重新选择备份。');
+   label.textContent='正在核对…';
+   try{
+    const result=await busy('正在隔离目录中试恢复…',()=>call('previewRestore',request));
+    if(request===chosenBackup&&label===$('#trialResult'))label.textContent='试恢复通过 · '+result.posts+' 篇文章，'+result.media+' 张图片。未改变任何站点。'
+   }catch(e){
+    if(request===chosenBackup&&label===$('#trialResult'))label.textContent='试恢复未通过。'+e.message
+   }
+   return}
   case 'restoreNew':case 'restoreHere':{
    if(!chosenBackup)throw Error('请重新选择备份。');
    const newSpace=key==='restoreNew',request={...chosenBackup,newSpace};
    if(lesson?.edited)throw Error('请先从新手指南打开练习，另存文章或结束练习后再恢复备份。');
-   if(!newSpace&&!await ask('替换「'+db.site.title+'」？','当前站点的设置、文章与素材将被替换。原站备份、素材与历史保留在本机 backups 文件夹。连接和发布记录会重置，AI 服务会关闭。钥匙串中的密钥和原站的 GitHub 身份会保留。若要导入另一个网站，请取消后选择「恢复到新站点」。\n\n'+request.path,'替换当前站点',true))return;
+   if(!newSpace&&!await ask('替换「'+db.site.title+'」？','当前站点的设置、文章与素材将被替换。原站备份、素材与历史保留在本机 backups 文件夹。连接和发布记录会重置，AI 与自动备份将关闭。此前的自动备份文件会保留。钥匙串中的密钥和原站的 GitHub 身份会保留。若要导入另一个网站，请取消后选择「恢复到新站点」。\n\n'+request.path,'替换当前站点',true))return;
    const r=await busy('正在验证并恢复备份…',()=>call('restore',request));close();
    if(newSpace){spaceInfo=null;return switchSpace(r.id)}
    db=r.db;lesson=null;checkedMedia=null;clearAIState();ephemeral={gh:'',cf:''};publishedMessage={};projects=[];repos=[];cfURL='';await go('home');toast('恢复成功，原站点备份已保留。');return}
@@ -1375,7 +1738,7 @@ async function start(){
   if(!identity.retryID)throw Error('上次使用的站点暂时无法定位。');
   db=await call('switchSpace',{id:identity.retryID});workspaceID=identity.retryID;
  }else db=await call('load');
- setMode(db.mode||'auto');await go('home');tokens=await call('tokens').catch(()=>({}));
+ setMode(db.mode||'auto');await go('home');tokens=await call('tokens').catch(()=>({}));scheduleBackup();
 }
 async function rescuePage(){
  db=null;page='rescue';spaceInfo=null;
@@ -1421,6 +1784,60 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
   await call('testDone',{ok:true,report});return
  }
 
+ if(db.site.title==='RC7-Review'){
+  const edit=(id,v)=>{const e=$('#'+id);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))};
+  setMode('wheat');await go('publish');await action('tab:gh');
+  edit('repo','my-notes');edit('token','temporary-test');
+  await call('saveConnections',{rev:db.rev,connections:{...db.connections,gh:{owner:'other-editor',repo:'disk-version',branch:'trunk'}}});
+  try{await go('home')}catch{}
+  check(!!$('.formReview')&&!$('.formReview').textContent.includes('temporary-test')&&$('.formReview').textContent.includes('disk-version'),'GitHub conflict shows diff without token');
+  await shot('rc7-conflict');await action('formKeep');
+  check(db.connections.gh.repo==='my-notes'&&db.connections.gh.owner==='other-editor'&&db.connections.gh.branch==='trunk'&&!JSON.stringify(db).includes('temporary-test'),'merge keeps hidden changes');
+  await go('themes');await action('theme:bamboo');
+  await call('saveSite',{site:{...db.site,author:'另一个窗口'},rev:db.rev});
+  check(!await window.flushBeforeClose()&&!!$('.formReview'),'quit offers theme comparison');
+  const discard=action('formDiscard');respond(true);await discard;
+  check(!settingDirty&&db.site.author==='另一个窗口'&&db.site.theme!=='bamboo','discard restores newest data');
+  await go('settings');edit('siteTitle','风吹麦田');await call('saveSite',{site:{...db.site,author:'新作者'},rev:db.rev});
+  try{await action('save')}catch{}
+  check(!!$('.formReview'),'site settings conflict');
+  await action('formKeep');check(db.site.author==='新作者'&&db.site.title==='风吹麦田','save edited field only');
+  await go('guide');await action('learn');edit('learnBlog','清晨手记');edit('learnAuthor','小羽');
+  await action('learn:two');await action('learnTheme:bamboo');await action('learn:three');edit('learnTitle','窗前的树');edit('learnText','练习时的一段文字');
+  await action('learnDone');await shot('rc7-new-site');
+  const create=action('learnSite');respond(true);await create;
+  check(workspaceID!=='main'&&db.site.title==='清晨手记'&&db.site.theme==='bamboo'&&db.site.author==='小羽','practice independent site');
+  check(db.posts.length===1&&db.posts[0].status==='draft'&&!db.connections.gh.repo&&!ready().length,'draft only without bindings');
+  await shot('rc7-start');await action('edit:'+db.posts[0].id);await editorMediaReady;
+  const before=db.rev;
+  $('#postTitle').dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));edit('postTitle','zhong');await wait(1300);
+  check((await call('load')).rev===before,'composition holds autosave');
+  edit('postTitle','中文');$('#postTitle').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));await wait(1150);
+  check((await call('load')).posts[0].title==='中文','confirmed candidate persisted');
+  const originalPaste='<p><a href="#summary">摘要</a> <a href="../posts/travel/">旅途</a> <a href="tel:12345">电话</a> <a href="/about/">关于我</a> <a href="guide.md">指南</a></p>';
+  const links=clipboardHTML(originalPaste,new Set());
+  check(links.total===5&&links.issues===2&&!links.content.includes('https://guide.md'),'paste does not rewrite relative paths');
+  editor.commands.focus('end');await wait(80);editor.view.pasteHTML(originalPaste);await wait(80);
+  await action('pasteReview');
+  check(!!$('.pasteReview')&&$$('.pasteReview .hist').length===5&&!!$('.pasteReview [data-do^="pasteEdit:"]'),'actual paste report offers link repair');
+  await shot('rc7-paste');close();await savePost(true);const postId=current.id;
+  await go('home');await action('edit:'+postId);await editorMediaReady;
+  const content=editor.getHTML();
+  check(content.includes('#summary')&&content.includes('tel:12345')&&content.includes('/about/')&&!content.includes('guide.md'),'links survive editing and reload');
+  await go('backup');await action('autoSet');await shot('rc7-auto');
+  check(!!$('#backupLimit')&&!(await call('autoInfo')).enabled,'automatic backup has an explicit opt-in');close();
+  await go('publish');await action('tab:gh');
+  const live=db;
+  db={...live,connections:{...live.connections,gh:{owner:'garden',repo:'notes',branch:'main'}},publishTargets:[
+   {time:new Date().toISOString(),action:'ghPush',target:'garden/notes · main',full:'garden/notes',branch:'main',pending:true,jobId:'example',slugs:['summer']},
+   {time:new Date().toISOString(),action:'sshPush',target:'user@server.example:22/site',partial:true,progress:{matched:3,total:4,changed:0,missing:1},slugs:['spring'],withdrawn:['old'],siteURL:'https://old.example.org'}
+  ]};
+  publish();check(!!$('[data-do="remote:ghVerify"]')&&!$('[data-do="remote:ghPush"]'),'pending GitHub prompts verification before retry');
+  await action('tab:log');check(!!$('#account [data-do="tab:gh"]')&&$('#account').textContent.includes('部分上传')&&$('#account [data-do^="verifyOld:"]').dataset.do.includes('old.example.org'),'recovery records include partial state and original URLs');
+  await shot('rc7-publication');db=live;
+  await go('home');check(await window.flushBeforeClose(),'normal quit after conflict handling');
+  await call('testDone',{ok:true,report});return
+ }
  if(db.site.title==='RC6-Flow'){
   const snapshot={...db.site},rev=db.rev;
   const edit=(id,v)=>{const field=$('#'+id);field.value=v;field.dispatchEvent(new Event('input',{bubbles:true}))};
@@ -1598,7 +2015,10 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  const comparison=$('.revisionGrid').textContent;
  check(comparison.includes('\n在湖边散步')&&!comparison.includes('\\n'),'history paragraphs render as separate lines');
  await shot('versions');
- const cancelRestore=action('version:0');respond(false);await cancelRestore;
+ const cancelRestore=action('version:0');
+ for(let i=0;i<150&&!confirmResolve;i++)await wait(20);
+ check(!!confirmResolve,'restore confirmation follows media check');
+ respond(false);await cancelRestore;
  check($('.versionHistory.comparing')&&current.status==='draft','cancelling restoration retains comparison');
  await action('historyList');check($('.versionHistory .hist'),'back to versions');close();
  const id=current.id;check(pick(id).html.includes('img'),'inline image');await shot('editor');await action('mode:bamboo');await shot('editor-bamboo');await action('mode:wheat');await shot('editor-wheat');await action('mode:light');
@@ -1663,7 +2083,7 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  check(!(await call('aiLoad')).enabled,'powering AI off survives immediate navigation');
  await go('backup');check(!!$('#backupUsage progress')&&!$('#backupUsage').textContent.includes('NaN'),'backup capacity loaded');
  await shot('backup-capacity');
- await go('guide');check($('#body').textContent.includes('2.0.1 RC6'),'release version');
+ await go('guide');check($('#body').textContent.includes('2.0.1 RC7'),'release version');
  await go('backup');reviewBackup('example.json',{title:'恢复预览',posts:5,trash:1,media:3,stamp:'example'});
  check(!!$('#overlay .primary[data-do="restoreNew"]')&&$('.modalbody').textContent.includes('3 张图片'),'default to restore in a new space');
  await shot('restore-review');
@@ -1824,14 +2244,33 @@ async function switchSpace(id){
   tokens=await call('tokens').catch(()=>({}));setMode(db.mode||'auto');settingDirty=false;connDirty=false;dirty=false;filter='all';q='';
   await go('home')
  });
- toast('已切换到 '+db.site.title)
+ scheduleBackup();toast('已切换到 '+db.site.title)
 }
-async function createSpace(legacy=false){
+async function createSpace(){
  const title=val('spaceTitle').trim();
- if(!legacy&&!title)throw Error('先给新站点起个名字。');
- if(legacy&&!await ask('从星笺 1 复制到新站点？','会复制旧版上次保存的文章、回收站、图片和网站设置。旧资料库保持原样，密钥、连接、历史版本与发布记录不迁移。','复制到新站点'))return;
- const r=await busy('正在创建新站点…',()=>call(legacy?'workspaceImport':'workspaceCreate',{title,author:val('spaceAuthor'),sample:$('#spaceSample')?.checked,confirmed:legacy}));
+ if(!title)throw Error('先给新站点起个名字。');
+ const r=await busy('正在创建新站点…',()=>call('workspaceCreate',{title,author:val('spaceAuthor'),sample:$('#spaceSample')?.checked}));
  await switchSpace(r.id)
+}
+async function reviewLegacy(){
+ const r=await busy('正在检查旧站文章和图片…',()=>call('workspaceImportPreview'));
+ const summary='<h3>'+esc(r.title)+'</h3><p>共 '+r.total+' 篇文章 · 完好 '+(r.count-r.rescued)+' 篇 · 缺图 '+r.rescued+' 篇 · 跳过 '+r.skipped+' 篇</p><p>可复制 '+r.media+' 张图片，另有 '+r.damagedMedia+' 张不可用。</p>';
+ const issues=r.partial?hint('仅复制可用内容。缺图文章会去掉不可用的图片，可发布文章有缺图时会先存为草稿。','TriangleAlert')+
+  '<details><summary>查看待处理项目</summary>'+r.issues.map(issue=>'<p class="path">'+esc(issue)+'</p>').join('')+'</details>':
+  hint('文章与图片检查通过。','CheckCircle2');
+ const canCopy=!r.skipped||r.count>0;
+ show('从星笺 1 导入',summary+issues+'<p>将创建新站点，保留旧版原件。密钥、连接、历史版本与发布记录不会复制，线上网站保持不变。</p>'+
+  (canCopy?'':hint('暂时没有可复制的文章，请先在旧版核对。','TriangleAlert')),
+  btn('close','取消')+btn('legacy','重新检查','RefreshCw','clear')+
+   (canCopy?btn('copyLegacy',r.partial?'仅复制可用内容':'复制到新站点','Plus','primary'):''),'legacyReview');
+ $('.legacyReview').review={space:workspaceID,stamp:r.stamp,partial:r.partial}
+}
+async function copyLegacy(){
+ const review=$('.legacyReview')?.review;
+ if(!review||review.space!==workspaceID)throw Error('请重新检查旧版资料库。');
+ const r=await busy('正在复制并核对内容…',()=>call('workspaceImport',{stamp:review.stamp,partial:review.partial,confirmed:true}));
+ await switchSpace(r.id);
+ if(r.partial)toast('已部分迁移 '+r.count+' 篇，其中 '+r.rescued+' 篇缺图。另跳过 '+r.skipped+' 篇。原件仍在旧版。')
 }
 async function auditView(r){
  if(!r){await flush();r=await call('preflight')}
@@ -2059,20 +2498,36 @@ async function applyAI(){
  for(const k of selected)$('#'+k).value=after[k];
  if(selected.includes('tags'))updateTagHint();
  close();changed();
- const applied=draftIdentity();
+ // A body edit changes the document revision, but it does not invalidate
+ // the author's right to undo a summary, title, tag or category change.
+ const applied=previousAI={...draftIdentity(),before,after};
+ $('.aiUndo')?.remove();
+ $('.editorfoot').insertAdjacentHTML('afterbegin',btn('undoAI','撤销 AI 建议','Undo2','link aiUndo'));
  await savePost(true);
- if(!sameDraft(applied))return;
- if(selected.includes('tags')){
+ if(!canUndoAI(applied))return;
+ if(selected.includes('tags')&&val('tags')===after.tags){
   after.tags=pick(applied.id).tags.join('，');$('#tags').value=after.tags;updateTagHint()
  }
- previousAI={id:current.id,before,after};
- $('.aiUndo')?.remove();$('.editorfoot').insertAdjacentHTML('afterbegin',btn('undoAI','撤销 AI 建议','Undo2','link aiUndo'));toast('已保存所选建议，正文保持原样。')
+ toast('已保存所选建议，正文保持原样。')
+}
+function canUndoAI(record){
+ return !!record&&previousAI===record&&record.site===workspaceID&&record.id===current?.id&&
+  record.instance===editor&&!editor?.isDestroyed&&page==='edit'&&!moving&&!closing
 }
 async function undoAI(){
- if(previousAI?.id!==current.id)return;
- if(Object.keys(previousAI.after).some(k=>val(k)!==previousAI.after[k])&&!await ask('还原应用前的文字？','应用建议后你又修改了这些字段。撤销会同时还原之后的修改。','确认还原'))return;
- for(const [k,v] of Object.entries(previousAI.before))$('#'+k).value=v;
- if('tags' in previousAI.before)updateTagHint();
+ const record=previousAI;
+ if(!canUndoAI(record))return;
+ if(composing||editor.view.composing)throw Error('请先确认输入法中的文字，再撤销。');
+ const keys=Object.keys(record.after);
+ const now=Object.fromEntries(keys.map(k=>[k,val(k)]));
+ const edits=keys.filter(k=>now[k]!==record.after[k]);
+ if(edits.length){
+  const diff=edits.map(k=>aiNames[k]+' · 当前\n'+(now[k]||'（空）')+'\n将还原为\n'+(record.before[k]||'（空）')).join('\n\n');
+  if(!await ask('这些字段又被修改过',diff+'\n\n确认后将撤销上次采用的全部字段，正文不变。','还原所选字段'))return
+ }
+ if(!canUndoAI(record)||keys.some(k=>now[k]!==val(k)))throw Error('字段有变化，请重新核对。');
+ for(const [k,v] of Object.entries(record.before))$('#'+k).value=v;
+ if('tags' in record.before)updateTagHint();
  previousAI=null;$('.aiUndo')?.remove();changed();await savePost(true);toast('已撤销上次 AI 建议。')
 }
 async function extraAction(k,a,el){
@@ -2081,7 +2536,8 @@ async function extraAction(k,a,el){
   case 'space':return switchSpace(a);
   case 'newSpace':show('新建独立站点',input('spaceTitle','博客名称','','给新站点起个名字','','maxlength="70"')+input('spaceAuthor','作者',db.site.author,'作者昵称','','maxlength="60"')+check('spaceSample','加入三篇示例，方便试用主题',true),btn('spaces','返回')+btn('createSpace','创建并切换','Plus','primary'));$('#spaceTitle').focus();return;
   case 'createSpace':return createSpace();
-  case 'legacy':return createSpace(true);
+  case 'legacy':return reviewLegacy();
+  case 'copyLegacy':return copyLegacy();
   case 'audit':return auditView();
   case 'shareCard':return shareCard();
   case 'applyAlt':{const alt=val('pictureAlt').trim();close();editor.chain().focus().updateAttributes('image',{alt}).run();return}

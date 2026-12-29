@@ -487,3 +487,15 @@ body[data-theme=bamboo]{
 .recoverGrid button b{font-size:15px;margin-top:6px}.recoverGrid button>svg{position:absolute;right:15px;top:24px;color:var(--muted)}
 .recoverGrid .roundIcon{background:var(--tint);color:var(--violet)}.recoverGrid button:nth-child(2) .roundIcon{color:var(--warm);background:var(--warmTint)}.recoverGrid button:last-child .roundIcon{color:var(--green);background:var(--greenTint)}
 .recoverGrid button:hover{border-color:var(--violet);background:var(--surface)}
+
+/* RC7 · review only locally edited fields */
+.modal.formReview{width:min(640px,90vw)}
+.formDiff section{padding:14px 16px;margin:10px 0;background:var(--soft);border-radius:14px}
+.formDiff .two{margin:9px 0 0;grid-template-columns:repeat(2,minmax(0,1fr))}
+.formDiff p{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.formDiff .two>div:last-child p{color:var(--violet)}
+.formReview footer,.learning footer{flex-wrap:wrap;gap:8px}
+
+.autoActions{margin-top:12px}.pubRecord .link{max-width:100%;white-space:normal;overflow-wrap:anywhere}.formDiff .two>div{min-width:0}
+
+.modal.conflictReview{width:min(660px,90vw)}.modal.conflictReview footer{flex-wrap:wrap}.modal.pasteReview .hist>div{min-width:0;overflow-wrap:anywhere}.modal.pasteReview .row{flex-wrap:wrap}

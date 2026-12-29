@@ -1,5 +1,6 @@
 import {isAbsolute,join} from 'node:path'
 import fs from 'node:fs'
+import {validSnapshot} from './health.mjs'
 
 // Copy only snapshots of the selected document. Never prune local history.
 export function archiveHistory(history,post,dir){
@@ -18,7 +19,7 @@ export function archiveHistory(history,post,dir){
    let valid=false
    try{
     const row=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))
-    valid=row.id===post.id&&typeof row.html==='string'&&typeof row.title==='string'
+    valid=validSnapshot(row,post.id)
    }catch{}
    fs.writeFileSync(join(path,name),raw,{flag:'wx',mode:0o600})
    rows.push({name,valid,bytes:raw.length})

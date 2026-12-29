@@ -169,7 +169,10 @@ async function githubSnapshot(api,base,branch,info,siteId,allowInit,expectedHead
     '该分支已有其他内容或没有星笺标记。为保护原文件，请新建一个空仓库。')
   const raw = await read('/git/blobs/' + mark.sha)
   let managed
-  try { managed = JSON.parse(Buffer.from(raw.content,'base64').toString()) } catch {}
+  try {
+    const bytes=Buffer.from(raw.content,'base64')
+    if(blobID(bytes)===mark.sha)managed=JSON.parse(bytes.toString())
+  } catch {}
   const legacy = managed?.format === 'AstroDesk/1' && !Object.hasOwn(managed, 'siteId')
   check((legacy || (managed?.format === 'AstroDesk/2' && validSiteId(managed.siteId))) &&
     managed.files && typeof managed.files === 'object' && !Array.isArray(managed.files),
@@ -179,6 +182,43 @@ async function githubSnapshot(api,base,branch,info,siteId,allowInit,expectedHead
   check(Object.keys(managed.files).length || previous.size === 1,
     '初始化标记以外已出现其他文件。请先核对仓库，星笺已停止同步。')
   return {head,baseTree,previous,managed,legacy}
+}
+// Reconstruct only addresses from files bound to this site and this exact Git
+// tree. Never read an arbitrary path supplied by the UI or the remote JSON.
+async function githubAddresses(api,base,{managed,previous}) {
+  if(!Object.keys(managed.files).length)return []
+  const invalid='无法核实 GitHub 托管的文章清单，已暂停同步。请核对仓库和远端文件。'
+  async function read(name){
+    const file=previous.get(name),id=managed.files[name]
+    check(isSHA(id)&&file?.sha===id&&file.mode==='100644'&&file.size<=25*MiB,invalid)
+    const data=await api(base+'/git/blobs/'+id)
+    let value
+    try {
+      const buf=Buffer.from(data.content,'base64')
+      if(buf.length===file.size&&blobID(buf)===id)value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf))
+    }catch{}
+    check(value,invalid)
+    return value
+  }
+  const manifest=await read('src/data.json'),slugs=new Set()
+  function append(posts){
+    check(Array.isArray(posts),invalid)
+    for(const post of posts){
+      const slug=typeof post==='string'?post:post?.slug
+      check(validSlug(slug)&&!slugs.has(slug),invalid)
+      slugs.add(slug)
+    }
+  }
+  append(manifest.posts)
+  if(Object.hasOwn(manifest,'parts')){
+    check(Array.isArray(manifest.parts)&&!manifest.posts.length&&manifest.parts.length>0&&
+      manifest.parts.length<=Object.keys(managed.files).length,invalid)
+    for(const [i,name] of manifest.parts.entries()){
+      check(name==='part-'+String(i+1).padStart(5,'0')+'.json',invalid)
+      append(await read('src/articles/'+name))
+    }
+  }
+  return [...slugs]
 }
 async function github(action, p, ctx) {
   const api = apiClient(ctx, true)
@@ -215,12 +255,24 @@ async function github(action, p, ctx) {
   const {siteId,expectedGitHub} = ctx
   check(validSiteId(siteId),'缺少当前站点标识，已停止同步。请重新打开站点。')
   const target = {owner,repo,full,branch}
-  if(action==='ghReview'){
+  if(action==='ghReview'||action==='ghVerify'){
     const branches=await githubBranches(api,base)
     if(!branches.length)check(branch===(info.default_branch||'main')&&(!info.size),'空仓库首次同步请使用默认分支，并检查仓库为空。')
     const head=branches.length?(await api(base+'/git/ref/heads/'+branch))?.object?.sha:''
     check(!branches.length||isSHA(head),'无法确认当前分支版本。')
-    return {...target,head,private:info.private===true}
+    const infoAtHead={...target,head,private:info.private===true}
+    const prior=ctx.githubRecord?.(target)
+    if(action==='ghVerify')check(prior?.pending,'此仓库和分支没有待核验的同步。')
+    if(prior?.pending&&action!=='ghVerify')throw Error('上次同步结果待确认，请先点「重新核验」。')
+    if(!head&&prior?.commit)throw Error('上次同步的分支已不可用，请在 GitHub 核对，未创建分支。')
+    if(head&&head!==prior?.commit){
+      const snapshot=await githubSnapshot(api,base,branch,info,siteId,false,head)
+      const remoteSlugs=await githubAddresses(api,base,snapshot)
+      check((await api(base+'/git/ref/heads/'+branch))?.object?.sha===head,
+        '核对时远端分支已改变，请重新查看同步范围。')
+      return {...infoAtHead,remoteSlugs}
+    }
+    return infoAtHead
   }
   if (expectedGitHub != null) {
     if(typeof expectedGitHub.private==='boolean')check(expectedGitHub.private===(info.private===true),'仓库公开范围已改变，请重新核对。')
@@ -281,11 +333,12 @@ async function github(action, p, ctx) {
   check(isSHA(sha),'GitHub 未确认提交版本。')
   if(typeof expectedGitHub?.head==='string'){
     const latest=await api(base)
-    check(latest?.full_name?.toLowerCase()===full.toLowerCase() && (latest.private===true)===expectedGitHub.private &&
+    check(latest?.full_name?.toLowerCase()===full.toLowerCase() && (expectedGitHub.private==null||(latest.private===true)===expectedGitHub.private) &&
       (clean(p.branch)||latest.default_branch||'main')===branch &&
       (await api(base+'/git/ref/heads/'+branch))?.object?.sha===head,
       '仓库、公开范围或分支版本已改变。未更新分支，请重新核对。')
   }
+  ctx.submitted?.({...target,sha,url:url+'/commit/'+sha,pending:true})
   const result = await api(base + '/git/refs/heads/' + branch, 'PATCH', {sha,force:false})
   check(result?.object?.sha === sha,'GitHub 未确认分支更新，请检查仓库。')
   return {...target,message:'已同步到' + vis + '仓库 ' + full + ' · ' + branch + '，版本 ' + sha.slice(0,7) + '。',url:url + '/commit/' + sha,sha}
@@ -356,14 +409,35 @@ async function deploy(api, base, project, ctx) {
   let state=deploymentState(release,project,id)
   // Record the original slugs and ID before the first slow GET. A restart
   // during polling must not leave the next launch thinking nothing was sent.
-  if(state.pending)ctx.submitted?.(state)
+  if(!state.failed)ctx.submitted?.({...state,pending:true})
   for (let attempt=0; attempt<4 && state.pending; attempt++) {
     await delay(1200)
     try { state=deploymentState(await api(base+'/deployments/'+id),project,id) }
     catch { break }
   }
-  if(!state.pending&&!state.failed)state.message='Pages 已确认正式部署完成，共 '+files.size+' 个静态文件。'
+  if(!state.pending&&!state.failed){
+    state=await checkLivePages(api,base,project,id)
+    if(!state.pending)state.message='Pages 已核验当前正式部署，共 '+files.size+' 个静态文件。'
+  }
   return state
+}
+// The deployment status and the project's production alias are separate
+// observations. Always read the alias last, even on immediate POST success.
+async function checkLivePages(api,base,project,id) {
+  const url='https://'+project.subdomain
+  const uncertain={id,url,pending:true}
+  let latest
+  try {latest=await api(base)} catch {
+    return {...uncertain,message:'部署完成，暂时无法核对正式地址。请稍后重新核验，无需重复发布。'}
+  }
+  if(latest?.name!==project.name||latest.subdomain!==project.subdomain)
+    return {...uncertain,message:'Pages 项目或正式地址已改变，请先到控制台核对，未确认上线。'}
+  const current=latest.canonical_deployment?.id
+  if(!validDeploymentId(current))
+    return {...uncertain,message:'未读到当前正式部署编号，请稍后重新核验，无需重复发布。'}
+  if(current!==id)return {...uncertain,reconcile:{current,reason:'replaced'},
+    message:'这次部署已完成，当前正式部署编号不同。请核对后确认当前部署，或稍后再查。'}
+  return {id,url,pending:false,message:'已核验当前正式部署，发布清单已更新。'}
 }
 const validDeploymentId = id => typeof id==='string' && /^[a-z0-9-]{1,128}$/i.test(id)
 function deploymentState(release,project,id,verify=false) {
@@ -381,7 +455,7 @@ function deploymentState(release,project,id,verify=false) {
   if(complete && release.environment==='production'){
     // The project response obtained before submitting a deployment can still
     // point at the previous release. Check it only on an explicit later read.
-    if(verify && project.canonical_deployment?.id && project.canonical_deployment.id!==id)
+    if(verify && project.canonical_deployment?.id!==id)
       return {id,url,pending:true,message:'本次部署已完成，但项目当前的正式部署编号不同。请到 Pages 核对，稍后再试。'}
     return {id,url,pending:false,message:'已核验这次正式部署，发布清单已更新。'}
   }
@@ -483,11 +557,8 @@ async function cloudflare(action,p,ctx) {
         message:candidate?'原部署记录不可用，当前正式部署编号不同。请在控制台核对后再确认当前部署。':
           '原部署记录不可用或令牌无权读取，尚未核实新的正式部署。请先核对账户权限和 Pages 控制台。'}
     }
-    const state=deploymentState(result,info,deploymentId,true)
-    if(candidate&&state.pending&&result.environment==='production'&&result.latest_stage?.name==='deploy'&&result.latest_stage.status==='success'){
-      state.reconcile={current:candidate,reason:'replaced'}
-      state.message='这次部署已完成，当前正式部署编号不同。请核对后确认当前部署，或稍后再查。'
-    }
+    const state=deploymentState(result,info,deploymentId)
+    if(!state.failed&&!state.pending)return checkLivePages(api,base,info,deploymentId)
     return state
   }
   if (action === 'cfDeploy') {
@@ -593,12 +664,16 @@ function runSFTP(args, commands, cwd, start=spawn) {
     const env = {PATH:'/usr/bin:/bin',HOME:homedir(),LC_ALL:'C',SSH_ASKPASS_REQUIRE:'never'}
     if (process.env.SSH_AUTH_SOCK) env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK
     const proc = start('/usr/bin/sftp',args,{env,cwd,stdio:['pipe','ignore','pipe'],timeout:300000})
-    let err = ''
-    proc.stderr.on('data',data=>{ err = (err + data).slice(-2048) })
+    let err = '',readFailure=false
+    const inspecting=commands.includes('\n-get ')
+    proc.stderr.on('data',data=>{
+      err = (err + data).slice(-8192)
+      if(inspecting&&/permission denied|read failed|write failed|no space|failure|cannot open|connection (lost|closed)|not a regular file/i.test(err))readFailure=true
+    })
     proc.on('error',()=>reject(new Error('无法启动 macOS 自带的 SFTP。')))
     proc.stdin.on('error',()=>{})
     proc.on('close',code=>{
-      if (code === 0) return resolve()
+      if (code === 0 && !readFailure) return resolve()
       const message = sftpError(err)
       reject(new Error(message + (commands.includes('put ') ? '如已传输部分文件，请核对站点后重试。' : '')))
     })
@@ -615,6 +690,62 @@ const offlinePage = Buffer.from('<!doctype html><html lang="zh-CN"><head><meta c
   '<meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>文章已下线</title></head><body><main><h1>文章已下线</h1><a href="/">返回首页</a></main></body></html>\n')
 const offlineDigest = htmlDigest(offlinePage)
+const sftpPath = name=>safePath(name)&&/^[\p{L}\p{N} _./%+-]+$/u.test(name)&&!name.split('/').some(hidden)
+const pageSlug = name=>/^posts\/([a-z0-9-]+)\/index\.html$/.exec(name)?.[1]
+// Read back only recorded files, in bounded groups. A disconnect aborts the
+// check without changing the stored intent. Never issue put/rename on verify.
+async function inspectTransfer(dir,target,ctx,transfer) {
+  const {previousSFTP:prior,pendingSFTP:job,siteId}=ctx
+  check(job?.pending&&job.siteId===siteId&&job.target===target&&job.files?.['index.html'],
+    '此站点与目录没有待核验的上传。')
+  const files=Object.entries(job.files)
+  check(files.every(([name,hash])=>sftpPath(name)&&/^[a-f0-9]{64}$/.test(hash)),'上次上传清单异常，已停止核验。')
+  const pages=Object.assign(Object.create(null),prior?.pages)
+  const actual=Object.create(null),retired=[],verified=[],unrecognized=[]
+  const progress={total:files.length,matched:0,missing:0,changed:0,previous:0}
+  const scratch=await mkdtemp(join(ctx.root,'.astrodesk-verify-'))
+  try {
+    for(let offset=0;offset<files.length;offset+=32){
+      const group=files.slice(offset,offset+32)
+      const reads=group.map(([name],i)=>'-get "./'+name+'" "'+i+'"')
+      await transfer(['cd "'+dir+'"',...reads,'bye',''].join('\n'),scratch)
+      for(const [i,[name,expected]] of group.entries()){
+        const path=join(scratch,String(i))
+        const info=await lstat(path).catch(e=>{if(e.code!=='ENOENT')throw e})
+        const slug=pageSlug(name)
+        if(!info){
+          progress.missing++
+          if(slug)delete pages[slug]
+          continue
+        }
+        check(info.isFile()&&info.size<=25*MiB,'服务器文件异常，请核对后重试。')
+        const hash=htmlDigest(await readFile(path))
+        await unlink(path)
+        if(hash===expected){
+          progress.matched++
+          actual[name]=hash
+          if(slug&&hash===offlineDigest){delete pages[slug];retired.push(slug)}
+          else if(slug){pages[slug]=hash;verified.push(slug)}
+        }else if(hash===prior?.files?.[name]||(slug&&hash===prior?.pages?.[slug])){
+          progress.previous++
+          actual[name]=hash
+        }else{
+          progress.changed++
+          if(unrecognized.length<10)unrecognized.push(name)
+        }
+      }
+    }
+  }finally{
+    for(let i=0;i<32;i++)await unlink(join(scratch,String(i))).catch(()=>{})
+    await rmdir(scratch).catch(()=>{})
+  }
+  const partial=progress.matched!==progress.total
+  const message='只读核验完成。'+progress.matched+' / '+progress.total+' 个文件与上传清单相符。'+
+    (progress.changed?'另有 '+progress.changed+' 个文件与记录不符，已暂停上传。请先在服务器核对并恢复原件或更换专用目录。':
+     partial?'仍有未上传或保留旧版的文件。已记录核实的文章，可核对差异后再上传或撤下。':'已核对服务器文件，公开网址还需单独查看。')
+  return {message,pending:!!progress.changed,partial,progress,unrecognized,verified,retired,
+    sftpState:{siteId,target,pages,files:actual}}
+}
 // SFTP has no atomic compare-and-swap. Read back *all* explicitly selected
 // articles first, refuse changed content, then use the normal rename batch.
 // Never delete a remote directory, page, asset or unrecognised file.
@@ -653,7 +784,7 @@ async function sftp(action,p,ctx) {
     args.push('-oIdentitiesOnly=yes','-i',key)
   }
   const commands = []
-  if (dir || action === 'sshPush') {
+  if (dir || action === 'sshPush' || action==='sshVerify') {
     check(dir && isAbsolute(dir) && safePath(dir.slice(1)) && /^\/[\p{L}\p{N} _./-]+$/u.test(dir) &&
       !dir.split('/').some(part=>part.startsWith('.')), '目标必须是服务器中已存在的站点专用绝对目录，例如 /var/www/blog。')
     commands.push('cd "' + dir + '"')
@@ -661,7 +792,8 @@ async function sftp(action,p,ctx) {
   commands.push('pwd')
   const push = action === 'sshPush'
   const target = sftpTarget(p)
-  const pages = Object.create(null)
+  const pages = Object.create(null),manifest=Object.create(null)
+  let inspected
   const retired = p.retireSlugs ?? []
   const stub = '.astrodesk-offline-' + randomUUID() + '.html'
   let retained = 0
@@ -671,6 +803,7 @@ async function sftp(action,p,ctx) {
     check(Array.isArray(retired) && retired.every(validSlug) && new Set(retired).size === retired.length,
       '待撤下的文章地址有误，请重新核对。')
     const prev = ctx.previousSFTP
+    check(!prev?.pending,'请先重新核验上次上传的文件。')
     if (prev?.target === target && prev.siteId === ctx.siteId) {
       for (const [slug,hash] of Object.entries(prev.pages || {})) {
         if (validSlug(slug) && /^[0-9a-f]{64}$/.test(hash)) pages[slug] = hash
@@ -691,12 +824,17 @@ async function sftp(action,p,ctx) {
     // Transfer images and styles first; replace the front page last.
     const rank = file => file === 'index.html' ? 2 : file.endsWith('.html') ? 1 : 0
     for (const name of [...files.keys()].sort((a,b)=>rank(a)-rank(b))) {
-      check(/^[\p{L}\p{N} _./%+-]+$/u.test(name),'站点里有不适合 SFTP 的特殊文件名，请检查文章路径。')
+      check(sftpPath(name),'站点里有不适合 SFTP 的特殊文件名，请检查文章路径。')
       const parts = name.split('/')
       for (let i=1;i<parts.length;i++) folders.add(parts.slice(0,i).join('/'))
       const page = /^posts\/([^/]+)\/index\.html$/.exec(name)
-      if (page && validSlug(page[1])) pages[page[1]] = htmlDigest(await readFile(files.get(name).path))
-      if (name === 'index.html') for (const slug of retired) upload(stub,'posts/'+slug+'/index.html')
+      manifest[name]=htmlDigest(await readFile(files.get(name).path))
+      if (page && validSlug(page[1])) pages[page[1]] = manifest[name]
+      if (name === 'index.html') for (const slug of retired) {
+        const path='posts/'+slug+'/index.html'
+        manifest[path]=offlineDigest
+        upload(stub,path)
+      }
       upload(name,name)
     }
     for (const folder of folders) commands.push('-mkdir "./' + folder + '"')
@@ -705,8 +843,15 @@ async function sftp(action,p,ctx) {
   commands.push('bye','')
   const run = async extra => {
     const transfer = (batch,cwd) => (ctx.runSFTP || runSFTP)([...args,...extra,user + '@' + host],batch,cwd,ctx.startSFTP)
-    if (!push || !retired.length) return transfer(commands.join('\n'),push ? ctx.dist : ctx.root)
-    await verifyRetiredPages(dir,retired,pages,transfer,ctx.dist)
+    if(action==='sshVerify'){
+      inspected=await inspectTransfer(dir,target,ctx,transfer)
+      return
+    }
+    if(!push)return transfer(commands.join('\n'),ctx.root)
+    if(retired.length)await verifyRetiredPages(dir,retired,pages,transfer,ctx.dist)
+    ctx.submitted?.({pending:true,progress:{total:count,matched:0,missing:0,changed:0},
+      sftpState:{target,siteId:ctx.siteId,pages:{...pages},files:manifest}})
+    if(!retired.length)return transfer(commands.join('\n'),ctx.dist)
     const path = join(ctx.dist,stub)
     await writeFile(path,offlinePage,{flag:'wx',mode:0o600})
     try { await transfer(commands.join('\n'),ctx.dist) }
@@ -716,8 +861,9 @@ async function sftp(action,p,ctx) {
   const fingerprint = clean(p.fingerprint)
   if (fingerprint) await pinnedHost(host,port,fingerprint,ctx.hostKeys || hostKeys,run)
   else await run([])
+  if(inspected)return inspected
   if (!push) return {message:'已通过密钥验证 SFTP 连接' + (dir ? '和目标目录' : '') + '。尚未测试写入权限。'}
-  return {sftpState:{target,siteId:ctx.siteId,pages},message:'已通过 SFTP 上传 ' + count + ' 个文件。' +
+  return {sftpState:{target,siteId:ctx.siteId,pages},files:manifest,message:'已通过 SFTP 上传 ' + count + ' 个文件。' +
     (retired.length ? '已将 ' + retired.length + ' 篇文章替换为下线页。' : '') +
     (retained ? '另有 ' + retained + ' 篇旧文章未撤下。' : '') +
     '未清除旧图片等文件，原网址仍可能访问。'}
@@ -725,8 +871,8 @@ async function sftp(action,p,ctx) {
 
 export async function remote(action,payload,ctx) {
   const p = payload || {}
-  if (['ghTest','ghList','ghCreate','ghPush','ghReview'].includes(action)) return github(action,p,ctx)
+  if (['ghTest','ghList','ghCreate','ghPush','ghReview','ghVerify'].includes(action)) return github(action,p,ctx)
   if (['cfTest','cfCreate','cfDeploy','cfDomain','cfDNS','cfCheck','cfVerify','cfReview','cfReconcile'].includes(action)) return cloudflare(action,p,ctx)
-  if (['sshTest','sshPush'].includes(action)) return sftp(action,p,ctx)
+  if (['sshTest','sshPush','sshVerify'].includes(action)) return sftp(action,p,ctx)
   throw new Error('不支持的连接操作。')
 }

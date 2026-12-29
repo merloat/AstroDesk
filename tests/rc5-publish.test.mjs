@@ -28,7 +28,8 @@ function intercept(fs,crypto,root,scenario) {
   globalThis.fetch=async(url,options)=>{
     const path=new URL(url).pathname
     fs.appendFileSync(log,options.method+' '+path+'\n')
-    if(path===cf)return ok({name:'garden',subdomain,production_branch:'main'})
+    if(path===cf)return ok({name:'garden',subdomain,production_branch:'main',
+      canonical_deployment:{id:scenario==='withdraw'?'second-deployment':'test-release'}})
     if(path===cf+'/upload-token')return ok({jwt:'upload-test'})
     if(path.endsWith('/check-missing'))return ok([])
     if(path.endsWith('/upsert-hashes'))return ok(null)
@@ -44,6 +45,7 @@ function intercept(fs,crypto,root,scenario) {
     if(path==='/user')return Response.json({login:'author'})
     if(path==='/repos/author/notes')return Response.json({full_name:'author/notes',default_branch:'live',private:true,size:0})
     if(path.endsWith('/branches'))return Response.json([])
+    if(path.endsWith('/git/ref/heads/live'))return Response.json({object:{sha:sha('a')}})
     if(path.endsWith('/contents/.astrodesk.json'))return Response.json({
       commit:{sha:sha('a'),tree:{sha:sha('b')},parents:[]},
       content:{path:'.astrodesk.json',sha:blob(JSON.parse(options.body).content)}})
@@ -136,7 +138,8 @@ test('核验只查询保存的部署，对预览、失败与被替换的正式�
         const release={id,project_name:'garden',environment:'production',latest_stage:{name:'deploy',status:'success'},...options}
         return Response.json({success:true,result:url.endsWith('/garden')?project:release})
       }})
-    assert.deepEqual(requests,['GET garden','GET '+id])
+    const complete=options.environment!=='preview'&&!Object.hasOwn(options,'environment')&&!options.latest_stage&&!options.is_skipped
+    assert.deepEqual(requests,['GET garden','GET '+id,...(complete?['GET garden']:[])])
     return state
   }
   assert.ok((await verify({environment:'preview'})).failed)

@@ -46,6 +46,7 @@ function stub(fs,crypto,root,mode){
     {path:'src/data.json',mode:'100644',sha:blob(previous),size:previous.length}
   ]})
   if(path.startsWith(gh+'/git/blobs/')&&path===gh+'/git/blobs/'+blob(manifest()))return response({content:manifest().toString('base64')})
+  if(path===gh+'/git/blobs/'+blob(previous))return response({content:previous.toString('base64')})
   if(path===gh+'/git/blobs')return response({sha:blob(Buffer.from(JSON.parse(options.body).content,'base64'))})
   if(path===gh+'/git/trees')return response({sha:sha('e')})
   if(path===gh+'/git/commits')return response({sha:sha('f')})

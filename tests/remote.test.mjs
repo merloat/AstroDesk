@@ -177,6 +177,7 @@ test('Cloudflare refuses mismatched zone, unbound domain, DNS conflicts, and no-
 test('Direct Upload uses Pages upload JWT only for assets, manifest contains all and only public assets',async t=>{
   const fc=await fixture(t)
   const ctx=setup(fc,{...cfRoutes,
+    ['GET '+cBase]:{...cInfo,canonical_deployment:{id:'site-release'}},
     ['GET '+cBase+'/upload-token']:{jwt:'upload-fixture'},
     'POST /pages/assets/check-missing':({input})=>input.hashes,
     'POST /pages/assets/upload':null,'POST /pages/assets/upsert-hashes':null,
@@ -186,9 +187,11 @@ test('Direct Upload uses Pages upload JWT only for assets, manifest contains all
   assert.equal(release.url,'https://blog-real.pages.dev')
   assert.equal(release.pending,false)
   for (const c of ctx.calls) assert.equal(c.headers.Authorization,'Bearer '+(c.path.startsWith('/pages/assets/')?'upload-fixture':'test-credential'))
-  const manifest=JSON.parse(ctx.calls.at(-1).input.get('manifest'))
+  assert.equal(ctx.calls.at(-1).method,'GET')
+  assert.equal(ctx.calls.at(-1).path,cBase)
+  const manifest=JSON.parse(ctx.calls.at(-2).input.get('manifest'))
   assert.deepEqual(Object.keys(manifest).sort(),['/_astro/test.css','/articles/one/index.html','/index.html'])
-  assert.equal(ctx.calls.at(-1).input.get('branch'),'main')
+  assert.equal(ctx.calls.at(-2).input.get('branch'),'main')
   const assets=ctx.calls.find(c=>c.path==='/pages/assets/upload').input
   assert.equal(assets.length,3)
   assert.equal(Buffer.from(assets.find(a=>a.key===manifest['/index.html']).value,'base64').toString(),'首页')

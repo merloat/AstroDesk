@@ -1,9 +1,9 @@
 import {validContact} from '../site/src/contact.mjs';
 import fs from 'node:fs';
 import {localSiteId,withdrawalPlan,publishEntry} from './publication.mjs';
-import {recoverRestore,loadLibrary,backupSize,verifyMedia} from './data.mjs';
+import {recoverRestore,loadLibrary,backupSize,verifyMedia,previewRestore} from './data.mjs';
 import {withLibraryLock} from './library.mjs';
-import {rememberBackup,recoveryInfo,readDraft,writeDraftFile,mediaAudit,isolateMedia,exactRepair,storeImage} from './health.mjs';
+import {rememberBackup,recoveryInfo,readDraft,writeDraftFile,mediaAudit,isolateMedia,exactRepair,storeImage,historyMedia,validSnapshot} from './health.mjs';
 import {spaces,favorite,palette,inspect} from './studio.mjs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -24,6 +24,7 @@ async function main({action,payload:p={},root,legacy}){
  if(action==='releaseCheck')return (await import('./updates.mjs')).releaseCheck(p);
  if(action==='workspaceList')return spaces(action,p,{root,app,legacy});
  if(action==='previewBackup')return previewBackup(p.path);
+ if(action==='previewRestore')return previewRestore(p.path,p.stamp);
  if(action==='restore'&&p.newSpace===true)return restore(root,p.path,null,{newSpace:true,stamp:p.stamp});
  if(action==='rescueDraft'){
   if(typeof p.html!=='string'||!path.isAbsolute(p.dir))throw Error('请先选择一个本机文件夹。');
@@ -93,8 +94,8 @@ async function locked(action,p,root,legacy){
   try{
    if(!fs.lstatSync(file).isFile())return null;
    const row=json(file);
-   if(row?.id===o.id&&typeof row.html==='string'&&typeof row.title==='string')return row;
-  }catch(e){if(e.code)throw e}
+   if(validSnapshot(row,o.id))return row;
+  }catch{}
   // A torn snapshot must not prevent saving the current draft or accessing
   // older versions. Leave the damaged file in place for manual recovery.
   return null;
@@ -117,7 +118,12 @@ async function locked(action,p,root,legacy){
   fs.writeFileSync(join(dir,stamp+'.json'),JSON.stringify(o),{flag:'wx'});
  }
  if(action==='load'){const pref=join(root,'appearance.txt');return {...db,mode:fs.existsSync(pref)?fs.readFileSync(pref,'utf8'):'auto'}}
- if(action==='recoveryInfo')return recoveryInfo(root,p.deep===true);
+ if(action==='recoveryInfo')return recoveryInfo(root,p.deep===true,p.offset);
+ if(action==='historyMedia'){
+  const post=postInfo(p.post);
+  if(p.rev!==db.rev||post.id!==oldPost().id)throw Error('文章已变化，请重新检查历史版本。');
+  return historyMedia(root,post);
+ }
  function flagRecovery(id,origin){
   const records=Array.isArray(db.recoveryDrafts)?db.recoveryDrafts:[];
   db.recoveryDrafts=[{id,origin,time:now()},...records.filter(x=>x?.id!==id)].slice(0,80);
@@ -133,6 +139,15 @@ async function locked(action,p,root,legacy){
  if(action==='savePost'){
    const v=postInfo({...p.post,updated:now()});const at=db.posts.findIndex(o=>o.id===v.id);
    const before=db.posts[at];
+   if(p.historyRestore){
+    if(!before||p.rev!==db.rev||!p.manual||v.slug!==before.slug||v.status!=='draft')throw Error('请重新核对要恢复的历史版本。');
+    if(p.textOnly){
+     v.cover=v.coverAlt='';
+     v.html=v.html.replace(/<img\b[^>]*>/gi,'');
+    }
+    // Recheck under lock, including after the user has reviewed the dialog.
+    await verifyMedia(root,{site:{},posts:[v]});
+   }
    if(at<0)db.posts.unshift(v);else db.posts[at]=v;
    if(at<0&&v.status==='draft'&&p.conflictCopy===true)flagRecovery(v.id,'conflict');
    if(v.status!=='draft'&&Array.isArray(db.recoveryDrafts))db.recoveryDrafts=db.recoveryDrafts.filter(x=>x?.id!==v.id);
@@ -150,24 +165,27 @@ async function locked(action,p,root,legacy){
  if(action==='archiveHistory')return (await import('./archive.mjs')).archiveHistory(history,oldPost(),p.dir);
  if(action==='history'){
   const o=oldPost(),dir=join(history,o.id);
-  if(!fs.existsSync(dir))return p.stats?{versions:[],files:0,bytes:0}:[];
+  if(!fs.existsSync(dir))return p.stats?{versions:[],files:0,bytes:0,damagedHistory:0,checkedAt:now()}:[];
   if(!fs.lstatSync(dir).isDirectory())throw Error('文章历史目录异常，请检查原文件。');
   const files=fs.readdirSync(dir).filter(n=>/^\d+\.json$/.test(n)).sort().reverse();
   const versions=[],offset=Number.isSafeInteger(p.offset)&&p.offset>=0?p.offset:0;
   const limit=Number.isSafeInteger(p.limit)&&p.limit>0?Math.min(100,p.limit):100;
-  let found=false,index=0;
+  let found=false,index=0,damagedHistory=0,bytes=0;
   for(const name of files){
-   const row=readSnapshot(join(dir,name),o);
-   if(!row)continue;
+   const file=join(dir,name);
+   if(p.stats)try{bytes+=fs.lstatSync(file).size}catch{damagedHistory++;continue}
+   const row=readSnapshot(file,o);
+   if(!row){damagedHistory++;continue}
+   if(versions.length===limit)continue;
    let valid;
-   try{valid=postInfo(row)}catch{continue}
+   try{valid=postInfo(row)}catch{damagedHistory++;continue}
    const skip=!found&&samePost(valid,o);found=true;
    if(skip||index++<offset)continue;
    versions.push(valid);
-   if(versions.length===limit)break;
+   if(versions.length===limit&&!p.stats)break;
   }
   if(files.length&&!found&&!p.stats)throw Error('历史版本无法读取。当前文章仍可保存，请保留原文件并检查整站备份。');
-  if(p.stats)return {versions,unreadable:files.length>0&&!found,files:files.length,bytes:files.reduce((n,f)=>n+fs.lstatSync(join(dir,f)).size,0)};
+  if(p.stats)return {versions,unreadable:files.length>0&&!found,damagedHistory,checkedAt:now(),files:files.length,bytes};
   return versions;
  }
  if(action==='saveSite'){
@@ -215,6 +233,10 @@ async function locked(action,p,root,legacy){
    }catch{throw Error(animated?animationError:unreadable)}
    return storeImage(root,db,p,out);
  }
+ if(['autoEnable','autoDisable','autoInfo','autoTick','autoNow'].includes(action)){
+  const {automatic}=await import('./automatic.mjs')
+  return automatic(root,db,action,p)
+ }
  if(action==='backupSize')return backupSize(root,db);
  if(action==='backup'){
   const dest=await backup(root,db,p.dir);
@@ -229,6 +251,19 @@ async function locked(action,p,root,legacy){
   const Turndown=(await import('turndown')).default;
   const md=new Turndown({headingStyle:'atx',codeBlockStyle:'fenced'});md.addRule('line',{filter:['s','del'],replacement:c=>'~~'+c+'~~'});
   md.addRule('underline',{filter:'u',replacement:c=>'<u>'+c+'</u>'});
+  // Turndown calls escape only for ordinary text nodes, not code or URLs.
+  // Literal HTML and entity examples must stay visible after Astro renders.
+  const escapeText=md.escape.bind(md);
+  md.escape=value=>escapeText(value).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+   // Astro's smart punctuation otherwise turns <!-- --> into <!– –>.
+   .replace(/-{2,}|\.{3,}|["']/g,part=>[...part].map(c=>'&#'+c.charCodeAt(0)+';').join(''));
+  // CommonMark cannot open/close ** around punctuation between letters,
+  // e.g. 第一**（重点）**第二. Keep normal Markdown whenever unambiguous.
+  md.addRule('strongBoundary',{filter:['b','strong'],replacement(content){
+    if(!content.trim())return '';
+    return /^[\p{P}\p{S}]|[\p{P}\p{S}]$/u.test(content)
+     ? '<strong>'+content+'</strong>' : '**'+content+'**';
+  }});
   // Rewrite only image destinations. The same paths may be quoted in prose,
   // code, metadata or external links, all of which must remain untouched.
   const localImage=src=>mediaRE.test(src)?'.'+src:src;
@@ -241,6 +276,26 @@ async function locked(action,p,root,legacy){
   fs.mkdirSync(join(dir,'media'));
   for(const f of mediaList({site:{},posts:[o]}))fs.copyFileSync(join(media,f),join(dir,'media',f));
   const dest=join(dir,o.slug+'.md');fs.writeFileSync(dest,text);return dest;
+ }
+ if(action==='ghVerify'||action==='sshVerify'){
+  const {pendingTransfer}=await import('./pages.mjs')
+  const {previousSFTP,previousEntry,resolveTransfer}=await import('./publication.mjs')
+  const {remote,sftpTarget}=await import('./remote.mjs')
+  const git=action==='ghVerify',config=db.connections[git?'gh':'ssh']
+  if(p.rev!==db.rev||Object.keys(config).some(f=>(p[f]??'')!==config[f]))
+    throw Error('连接或站点已改变，请重新核对。')
+  const siteId=localSiteId(root),target=git?null:sftpTarget(config)
+  const job=pendingTransfer(db,git?'ghPush':'sshPush',config)
+  if(!job||(!git&&job.siteId!==siteId))throw Error('当前目标没有待核验的记录。请核对上次使用的账号、分支或目录。')
+  const state=await remote(action,config,{secret,root,siteId,fetch:globalThis.fetch,
+    githubRecord:actual=>previousEntry(db,'ghPush',actual),
+    pendingSFTP:job,previousSFTP:git?null:previousSFTP(db,siteId,target,true)})
+  const receipt=resolveTransfer(db,job,state,{checked:true})
+  persist()
+  if(git)return {db,url:receipt.url,pending:false,message:receipt.reconciled?
+    '分支已指向其他提交。已根据托管源码重建文章清单，请查看差异后再同步。':
+    '已确认 GitHub 当前分支与提交编号一致。源码同步成功，网站部署状态请另行核对。'}
+  return {db,pending:state.pending,partial:state.partial,message:state.message,progress:state.progress}
  }
  if(action==='cfVerify'||action==='cfReconcile'){
   const {pagesHost,pendingDeployment}=await import('./pages.mjs')
@@ -288,11 +343,12 @@ async function locked(action,p,root,legacy){
   // A blank GitHub owner/branch is a request to resolve defaults, never a
   // wildcard. The reviewed target must match again at commit time.
   let resolved,actual=config
-  if(git&&(needsReview||!config.owner||!config.branch)){
-    resolved=await remote('ghReview',config,{siteId,secret,fetch:globalThis.fetch})
+  if(git){
+    resolved=await remote('ghReview',config,{siteId,secret,fetch:globalThis.fetch,
+      githubRecord:target=>previousEntry(db,'ghPush',target)})
     actual={...config,owner:resolved.owner,branch:resolved.branch}
   }
-  const plan=ifNeeded=>withdrawalPlan(db,which,actual,{siteId,sshTarget,ifNeeded})
+  const plan=ifNeeded=>withdrawalPlan(db,which,actual,{siteId,sshTarget,resolved,ifNeeded})
   if(action==='withdrawPlan')return plan(p.ifNeeded===true)
   if(needsReview){
     if(cf)resolved=await remote('cfReview',config,{secret,fetch:globalThis.fetch})
@@ -312,14 +368,16 @@ async function locked(action,p,root,legacy){
   if(review&&(review.withdrawal?.token||null)!==(p.withdrawal??null))
     throw Error('待撤下清单有变化，请重新核对。')
   if(git){
-    expectedGitHub=review?{...resolved,allowInit:!removal}:
-      {full:actual.owner+'/'+actual.repo,branch:actual.branch,allowInit:!removal}
+    expectedGitHub={...resolved,allowInit:!removal}
   }else if(cf){
     const prior=previousEntry(db,which,config)
     if(!review&&prior?.estimated)throw Error('当前部署缺少完整清单，请核对差异后确认发布。')
     expectedPagesHost=review?.resolved.host||removal?.expectedPagesHost||pagesHost(prior?.url)||undefined
     reviewedPages=review?.resolved
-  }else sshState=previousSFTP(db,siteId,sshTarget)
+  }else {
+    sshState=previousSFTP(db,siteId,sshTarget)
+    if(sshState?.pending)throw Error('上次上传可能未完成，请先点「重新核验」。')
+  }
  }
  if(!ext&&!preview&&action!=='export')throw Error('未知操作。');
  if((write||/^(ghCreate|cfCreate|cfDomain|cfDNS)$/.test(action))&&(!p.confirmed||p.rev!==db.rev))throw Error('请重新确认本次操作的范围。');
@@ -363,16 +421,27 @@ async function locked(action,p,root,legacy){
   // Only the reviewed plan may supply retirement paths, never a raw UI list.
   const request={...p};delete request.retireSlugs;
   if(action==='sshPush'&&removal)request.retireSlugs=removal.removed
-  const {recordPublication,resolveDeployment}=await import('./publication.mjs')
+  const {recordPublication,resolveDeployment,resolveTransfer}=await import('./publication.mjs')
   let pending
   function submitted(state){
-   pending=publishEntry(db,action,p,state,removal?.removed,review?.changes)
-   recordPublication(db,pending)
+   const job=publishEntry(db,action,p,state,removal?.removed,review?.changes)
+   if(action==='ghPush'){
+     db.connections.gh.owner=state.owner
+     db.connections.gh.branch=state.branch
+   }
+   recordPublication(db,job)
    persist()
+   pending=job
   }
-  const res=await remote(action,request,{root,site,dist,secret,fetch:globalThis.fetch,
-    submitted:action==='cfDeploy'?submitted:undefined,
-    siteId:write?localSiteId(root):undefined,expectedGitHub,expectedPagesHost,reviewedPages,previousSFTP:sshState});
+  let res
+  try{
+   res=await remote(action,request,{root,site,dist,secret,fetch:globalThis.fetch,
+     submitted:write?submitted:undefined,
+     siteId:write?localSiteId(root):undefined,expectedGitHub,expectedPagesHost,reviewedPages,previousSFTP:sshState})
+  }catch(error){
+   if(!pending)throw error
+   return {db,pending:true,message:'未取得完整回执，部分内容可能已传送。已保留清单，请先点「重新核验」，不要重复发布。'}
+  }
   if(res.claimRequired)return res;
   if(write){
    if(action==='ghPush'){
@@ -381,10 +450,12 @@ async function locked(action,p,root,legacy){
     db.connections.gh.branch=res.branch
    }
    if(pending){
-    if(res.pending)return {...res,db}
-    resolveDeployment(db,pending,res)
+    if(action==='cfDeploy'){
+      if(!res.pending||res.reconcile)resolveDeployment(db,pending,res)
+      else return {...res,db}
+    }else resolveTransfer(db,pending,res)
    }else recordPublication(db,publishEntry(db,action,p,res,removal?.removed,review?.changes))
-   if(action==='sshPush'&&res.sftpState)db.sftpState=res.sftpState;
+   if(action==='sshPush'&&!pending&&res.sftpState)db.sftpState=res.sftpState;
    persist();return {...res,db};
   }
   return res;

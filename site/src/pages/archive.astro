@@ -51,43 +51,66 @@ for (const post of posts) {
       // Long sites keep one public copy of each body, on its own article URL.
       // No extra search files to leave behind when SFTP takes a post offline.
       const lazy = rows.filter(row=>row.hasAttribute?.('data-lazy'));
-      let phase = 'idle', timer;
+      let phase = 'idle', timer, generation = 0, redraw;
+      const activeRequests = new Set();
       const status = document.getElementById('searchStatus');
-      async function loadBodies(){
+      function stopSearch(){
+        generation++;
+        clearTimeout(timer); clearTimeout(redraw); redraw = null;
+        for(const request of activeRequests) request.abort();
+        activeRequests.clear();
+        phase = 'idle';
+      }
+      async function loadBodies(id){
+        if(id!==generation || !input.value.trim())return;
         phase='busy';
         const pending=lazy.filter(row=>row.hasAttribute('data-lazy'));
+        let first=true, cursor=0;
         async function next(){
-          while(pending.length){
-            const row=pending.shift();
+          while(id===generation && input.value.trim() && cursor<pending.length){
+            const row=pending[cursor++];
+            const controller=new AbortController();
+            activeRequests.add(controller);
+            const limit=setTimeout(()=>controller.abort(),8000);
             try{
-              const response=await fetch(row.getAttribute('href'),{credentials:'omit',redirect:'error'});
+              const response=await fetch(row.getAttribute('href'),{credentials:'omit',redirect:'error',signal:controller.signal});
               if(!response.ok)throw Error();
+              const text=await response.text();
+              if(id!==generation||controller.signal.aborted)continue;
               const template=document.createElement('template');
-              template.innerHTML=await response.text();
+              template.innerHTML=text;
               const node=template.content.querySelector('article .prose');
               if(!node)throw Error();
               for(const child of node.querySelectorAll('p,div,br,hr,li,blockquote,pre,h1,h2,h3,h4,img'))child.after(' ');
               row.dataset.search+=' '+node.textContent.replace(/\s+/g,' ').trim().toLowerCase();
               row.removeAttribute('data-lazy');
-            }catch{ /* keep the metadata search usable and offer a retry */ }
+              if(first){first=false;filter()}
+              else if(redraw==null)redraw=setTimeout(()=>{redraw=null;if(id===generation)filter()},100);
+            }catch{ /* Rows without a body can be retried independently. */ }
+            finally{clearTimeout(limit);activeRequests.delete(controller)}
           }
         }
         await Promise.all([next(),next(),next()]);
+        if(id!==generation)return;
+        clearTimeout(redraw); redraw=null;
         phase=lazy.some(row=>row.hasAttribute('data-lazy'))?'partial':'done';
         filter();
       }
       function searchState(){
         if(!lazy.length)return;
         clearTimeout(timer);
-        const active=!!input.value.trim() && phase!=='done';
-        status.hidden=!active;
-        if(!active)return;
+        if(!input.value.trim() && phase!=='done')stopSearch();
+        status.hidden=!input.value.trim()||phase==='done';
+        if(status.hidden)return;
         const partial=phase==='partial';
         status.querySelector('span').textContent=partial?'部分文章暂时无法加载，结果可能不完整。':'正在检索全文，先显示已找到的结果…';
         status.querySelector('button').hidden=!partial;
-        if(phase==='idle')timer=setTimeout(loadBodies,320);
+        if(phase==='idle'){
+          const id=generation;
+          timer=setTimeout(()=>loadBodies(id),320);
+        }
       }
-      if(lazy.length)status.querySelector('button').onclick=()=>{phase='idle';filter()};
+      if(lazy.length)status.querySelector('button').onclick=()=>{if(phase==='partial'){phase='idle';filter()}};
       function filter() {
         searchState();
         const words = input.value.toLowerCase().trim().split(/\s+/);
@@ -99,7 +122,7 @@ for (const post of posts) {
         });
         document.querySelectorAll('.year').forEach(y => { y.hidden = !y.querySelector('.record:not([hidden])'); });
         document.getElementById('total').textContent = '共 '+count+' 篇';
-        document.getElementById('none').hidden = count !== 0;
+        document.getElementById('none').hidden = count !== 0 || !!(lazy.length && input.value.trim() && phase!=='done');
       }
       // Keep tag links shareable. Never copy a reader's typed query into the URL.
       let keepQuery = params.has('q');

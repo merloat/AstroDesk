@@ -1,8 +1,10 @@
 import {validContact} from '../site/src/contact.mjs';
+import {normalizeStoredLink} from './link.mjs';
+import {exercise} from './exercise.mjs'
 import {sizeHints} from './size.mjs'
 import fs from 'node:fs'
 import {join,dirname,basename} from 'node:path'
-import {seed,id,atomic,json,loadLibrary,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid} from './data.mjs'
+import {seed,id,atomic,json,loadLibrary,postInfo,siteInfo,checkPosts,mediaRE,mediaList,uid,validContent,imageState,backupSize} from './data.mjs'
 const wid=v=> /^(main|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.test(v)
 const safeDir=f=>fs.existsSync(f)&&fs.lstatSync(f).isDirectory()
 const safeFile=f=>fs.existsSync(f)&&fs.lstatSync(f).isFile()
@@ -21,18 +23,16 @@ export function spaces(action,p,{root,app,legacy}){
   }
   return {current,items:items.sort((a,b)=>Number(b.id===current)-Number(a.id===current)||a.title.localeCompare(b.title,'zh-CN')),legacy:!!(legacy&&safeDir(legacy)&&safeFile(join(legacy,'studio.json')))}
  }
- if(action!=='workspaceCreate'&&action!=='workspaceImport')throw Error('此站点操作不可用。')
+ if(action==='workspaceImportPreview'||action==='workspaceImport')return importLegacy(base,legacy,p,action==='workspaceImportPreview')
+ if(action!=='workspaceCreate')throw Error('此站点操作不可用。')
  const key=id(),dest=join(base,key),state=seed()
  let from=join(app,'ui/art'),files=['scene1.webp','scene2.webp','scene3.webp']
- if(action==='workspaceImport'){
-  if(!p.confirmed||!legacy||!safeDir(legacy)||!safeFile(join(legacy,'studio.json'))||!safeDir(join(legacy,'media')))throw Error('未找到可导入的星笺 1 资料库。')
-  const prev=json(join(legacy,'studio.json'))
-  if(prev.version!==1||!Array.isArray(prev.posts))throw Error('无法识别旧版博客格式。')
-  state.site=siteInfo(prev.site)
-  state.posts=prev.posts.map(postInfo)
-  checkPosts(state.posts)
-  from=join(legacy,'media');files=fs.readdirSync(from).filter(f=>mediaRE.test('/media/'+f)&&safeFile(join(from,f)))
-  for(const f of mediaList(state))if(!files.includes(f))throw Error('旧版图片不完整，请先在旧版检查素材。')
+ if(p.practice){
+  if(p.confirmed!==true||!String(p.practice.blog||'').trim())throw Error('请先确认新站点名称。')
+  const sample=exercise(p.practice)
+  state.site=sample.site
+  state.posts=[postInfo({...sample.posts[0],id:id(),status:'draft'})]
+  files=[]
  }else{
   if(!String(p.title||'').trim())throw Error('请填写站点名称。')
   state.site=siteInfo({title:p.title,author:p.author||'作者',theme:p.theme})
@@ -43,6 +43,79 @@ export function spaces(action,p,{root,app,legacy}){
  atomic(join(dest,'studio.json'),JSON.stringify(state))
  return {id:key,title:state.site.title,count:state.posts.length}
 }
+// Both preview and commit use the content and image checks used for backups.
+// Never copy credentials or accept a partial migration without a matching preview.
+async function importLegacy(base,legacy,p,preview){
+ if(!preview&&p.confirmed!==true)throw Error('请先核对要迁移的旧站内容。')
+ if(!legacy||!safeDir(legacy)||!safeFile(join(legacy,'studio.json'))||!safeDir(join(legacy,'media')))throw Error('未找到可导入的星笺 1 资料库。')
+ const prev=json(join(legacy,'studio.json'))
+ if(prev?.version!==1||!Array.isArray(prev.posts)||!validContent(prev.site,[]))throw Error('旧版网站设置或文章列表不完整。请保留原资料库并核对旧版备份。')
+ const state=seed(),source=join(legacy,'media'),issues=[],files=new Map(),missing=new Set()
+ state.site=siteInfo(prev.site);state.posts=[]
+ const names=fs.readdirSync(source).filter(f=>mediaRE.test('/media/'+f)).sort()
+ for(const name of names){
+  const image=await imageState(legacy,name)
+  if(image.status==='ok')files.set(name,image.stamp)
+  else {missing.add(name);issues.push('损坏或无法读取的图片 · '+name)}
+ }
+ function unavailable(name){
+  if(files.has(name))return false
+  missing.add(name);return true
+ }
+ if(state.site.avatar&&unavailable(state.site.avatar.slice(7))){
+  issues.push('头像不可用，新站会留空');state.site.avatar=''
+ }
+ const ids=new Set(),slugs=new Set()
+ let rescued=0
+ for(const [i,row] of prev.posts.entries()){
+  const title=typeof row?.title==='string'&&row.title?row.title.slice(0,160):'第 '+(i+1)+' 篇'
+  try{
+   // Validate before normalization so a missing field cannot become an empty draft.
+   if(!validContent(prev.site,[row]))throw Error('文章字段不完整')
+   const post=postInfo(row)
+   checkPosts([post])
+   if(ids.has(post.id)||(post.status!=='trash'&&slugs.has(post.slug)))throw Error('编号或网址重复')
+   const absent=mediaList({site:{},posts:[post]}).filter(unavailable)
+   if(absent.length){
+    if(post.cover&&absent.includes(post.cover.slice(7)))post.cover=post.coverAlt=''
+    post.html=post.html.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi,(tag,src)=>absent.includes(src.slice(7))?'':tag)
+    if(post.status==='ready')post.status='draft'
+    issues.push('《'+title+'》缺少 '+absent.length+' 张图片，保留可读内容 · '+absent.join('、'))
+    rescued++
+   }
+   ids.add(post.id);if(post.status!=='trash')slugs.add(post.slug)
+   state.posts.push(post)
+  }catch(e){issues.push('跳过《'+title+'》 · '+e.message)}
+ }
+ checkPosts(state.posts)
+ const skipped=prev.posts.length-state.posts.length,partial=issues.length>0
+ const report={title:state.site.title,total:prev.posts.length,count:state.posts.length,skipped,rescued,
+  media:files.size,damagedMedia:missing.size,partial,issues,stamp:uid(JSON.stringify([prev.site,prev.posts,[...files],issues]))}
+ if(preview)return report
+ if(p.stamp!==undefined&&p.stamp!==report.stamp)throw Error('旧版内容已变化，请重新检查后再迁移。')
+ if(partial&&(p.partial!==true||p.stamp!==report.stamp))throw Error('旧版文章或图片不完整。请先检查，再选择仅复制可用内容。')
+ if(skipped&&!state.posts.length)throw Error('没有可复制的文章。请先在旧版修复，原资料库保持不变。')
+ const stage=fs.mkdtempSync(join(base,'.astrodesk-import-')),key=id()
+ try{
+  fs.mkdirSync(join(stage,'media'),{mode:0o700})
+  for(const [name,stamp] of files){
+   const src=join(source,name),dest=join(stage,'media',name)
+   if(!safeFile(src))throw Error('旧版图片已变化，请重新检查。')
+   fs.copyFileSync(src,dest,fs.constants.COPYFILE_EXCL)
+   if(uid(fs.readFileSync(dest))!==stamp)throw Error('旧版图片已变化，请重新检查。')
+  }
+  const size=backupSize(stage,state)
+  if(size.mediaBytes>size.maxMediaBytes||size.estimatedBytes>size.maxBytes)throw Error('旧站超过整站备份容量，未迁移。请先保留完整的资料库副本并在旧版整理素材。')
+  const path=join(stage,'studio.json')
+  atomic(path,JSON.stringify(state))
+  loadLibrary(path)
+  fs.renameSync(stage,join(base,key))
+ }catch(error){
+  fs.rmSync(stage,{recursive:true,force:true});throw error
+ }
+ return {id:key,title:state.site.title,count:state.posts.length,partial,skipped,rescued}
+}
+
 export function favorite(action,p,root){
  const f=join(root,'favorites.json')
  let ids=safeFile(f)?json(f):[]
@@ -128,9 +201,14 @@ export function inspect(db,root,{allowEmpty=false}={}){
   if(/\b(?:TODO|TBD|FIXME)\b|待补充|待核实|此处插入|这里填写/.test(cleanText(o.html)))add('hint','可能还有编写标记','请检查文中是否留有待补充或待核实的文字。',o)
   for(const a of o.html.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)){
    links++;try{
+    if(!normalizeStoredLink(a[1]))throw Error()
+    if(a[1].startsWith('#')){
+     add('hint','请核对页内链接',a[1]+' 已保留，请在预览中确认跳转位置。',o)
+     continue
+    }
     const relative=a[1].startsWith('/')&&!a[1].startsWith('//')
     const u=new URL(a[1],relative?(db.site.url||'https://astrodesk.invalid'):undefined)
-    if(u.protocol==='mailto:')continue
+    if(['mailto:','tel:'].includes(u.protocol))continue
     if(!['http:','https:'].includes(u.protocol)||u.username||u.password||/^\.+$/.test(u.hostname))throw Error()
     if(relative||u.host===siteHost)checkPath(decodeURI(u.pathname),o)
     else if(['localhost','127.0.0.1','example.com','example.org'].includes(u.hostname))add('hint','发现本地或示例链接','请核对 '+u.hostname+' 是否应出现在正式网页。',o)
