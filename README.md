@@ -11,7 +11,9 @@
 
 星笺是一款本地优先的桌面博客管理器。直接在可视化编辑器中写作，星笺会把文章和图片整理成静态网站。没有域名、服务器或 AI 账号，也能在本机写完并预览第一篇文章。
 
-**当前版本为 2.0.1 RC8。** [查阅本版更新](docs/RC8.md) · [上版更新](docs/RC7.md) · [备份恢复和撤下文章](docs/RC3.md)。本机试用版未经 Apple 公证。
+**2.0.1 正式版**　[下载 Mac 应用](https://github.com/merloat/AstroDesk/releases/download/v2.0.1/AstroDesk-2.0.1-macos-arm64.zip) · [安装与升级](docs/2.0.1.md) · [发行页和校验文件](https://github.com/merloat/AstroDesk/releases/tag/v2.0.1)
+
+需要 Apple 芯片和 macOS 14 或更高版本。应用采用本机临时签名，未经 Apple 公证，首次打开可能被系统拦截。升级前请退出星笺并备份完整资料库。
 
 ## 从草稿到发布
 
@@ -43,7 +45,7 @@
 需要 Apple 芯片 Mac、macOS 14 或更新版本、Xcode Command Line Tools 和 npm。验证版本为 Node.js 24.22.3。建议使用 [Node.js 官方 macOS arm64 发行包](https://nodejs.org/dist/v24.22.3/) 中的独立可执行文件，并按发行包提供的校验值核对下载。这个文件会随应用一起打包。
 
 ```sh
-# 将配套的 RC8 源码 ZIP 解压后，进入解压目录
+# 将配套的 AstroDesk-2.0.1-source.zip 解压后，进入解压目录
 cd AstroDesk
 
 # 如果当前 node 是官方 arm64 独立发行版
@@ -68,7 +70,7 @@ bash package.sh
 - 「恢复中心」可找回应急稿或查看冲突副本。「素材体检」支持检查、修复和确认隔离损坏图片。新备份附内容校验值。
 - 从星笺菜单打开「版本与更新」。自动检查默认关闭，开启后每天最多读取一次公开 GitHub 发行信息，不自动安装。
 
-- 资料库保存在 `~/Library/Application Support/AstroDesk2/`。整站 JSON 备份含未发布内容和图片，未加密，不含访问令牌和历史版本。请勿上传私人备份。星笺会在生成前校验图片，写入后回读。完整回退还需保留退出应用后的资料库文件夹副本。请勿让旧版与 RC8 同时编辑同一个站点。
+- 资料库保存在 `~/Library/Application Support/AstroDesk2/`。整站 JSON 备份含未发布内容和图片，未加密，不含访问令牌和历史版本。请勿上传私人备份。星笺会在生成前校验图片，写入后回读。完整回退还需保留退出应用后的资料库文件夹副本。请勿让旧版与 2.0.1 同时编辑同一个站点。
 - GitHub、Cloudflare 和 AI 密钥可仅在当前会话使用，或由你选择存入 macOS 钥匙串。AI 默认关闭，无内置模型。支持 DeepSeek、通义百炼、OpenAI 和兼容 Chat Completions 的接口。
 - 只有确认后，写作助手才会把指定正文节选发送给所选服务商。标题和已有分类可选。服务商可能留存请求并收费。生成的建议可逐项采用或撤销。
 - 发布前请核实站点资料、公开文章和目标地址。测试使用合成数据及本机回环服务，未覆盖真实付费账号或生产环境部署。

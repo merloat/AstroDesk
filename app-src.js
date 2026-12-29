@@ -2494,7 +2494,7 @@ if(typeof __ASTRODESK_QA__!=='undefined'&&__ASTRODESK_QA__)window.selfTest=async
  check(!(await call('aiLoad')).enabled,'powering AI off survives immediate navigation');
  await go('backup');check(!!$('#backupUsage progress')&&!$('#backupUsage').textContent.includes('NaN'),'backup capacity loaded');
  await shot('backup-capacity');
- await go('guide');check($('#body').textContent.includes('2.0.1 RC8'),'release version');
+ await go('guide');check($('#body').textContent.includes('星笺 2.0.1　·　Astro '),'release version');
  await go('backup');reviewBackup('example.json',{title:'恢复预览',posts:5,trash:1,media:3,stamp:'example'});
  check(!!$('#overlay .primary[data-do="restoreNew"]')&&$('.modalbody').textContent.includes('3 张图片'),'default to restore in a new space');
  await shot('restore-review');
